@@ -423,7 +423,7 @@ describe('A Gmail approval reads active only when it can send', () => {
     await vi.waitFor(() => expect(entries()).toHaveLength(2));
     const held = entries()[0].textContent!;
     expect(held).toContain('Kareero’s saved searches or saved jobs are damaged.');
-    expect(held).toContain('Nothing is sent from them until they can be read. Kareero tries again at ');
+    expect(held).toContain('This approval sends nothing until they can be read. Kareero tries again at ');
     expect(held).toContain('Close Kareero and open it again. If this stays, Kareero cannot repair the damaged file.');
     expect(entries()[1].textContent).toContain('are damaged.');
     expect(entries()[1].textContent).not.toContain('tries again');

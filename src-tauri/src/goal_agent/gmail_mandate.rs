@@ -703,8 +703,8 @@ pub(crate) fn drop_superseded(
         };
         let applied = |db: &Connection| history::already_applied(root, db, &posting);
         !match open {
-            Some(db) => applied(db).unwrap_or(false),
-            None => Store::new(root).read_history(applied).ok().flatten() == Some(true),
+            Some(db) => matches!(applied(db), Ok(Some(_))),
+            None => matches!(Store::new(root).read_history(applied), Ok(Some(Some(_)))),
         }
     });
 }

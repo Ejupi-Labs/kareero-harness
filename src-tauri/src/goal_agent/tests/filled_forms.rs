@@ -254,6 +254,7 @@ pub(crate) fn exercise(
     an_unreadable_report(&job);
     a_claimed_submission(&job);
     a_submission_and_a_stop_at_once(&job);
+    a_recorded_application_before_an_exclusion(&job);
     #[cfg(target_os = "linux")]
     the_desktop_commands(&job);
 }
@@ -497,6 +498,61 @@ fn a_claimed_submission(job: &Job<'_>) {
     assert_eq!(job.answered(&filled), None);
     assert_eq!((job.state(&filled), job.rows(&filled)), ("uncertain", 1));
     job.forget_reservation(&filled);
+}
+
+/// Where a record is claimed, by every way, an application which is recorded is
+/// named before an exclusion. The exclusion still stops the job which has none,
+/// and the submission of the form which holds its own reservation.
+fn a_recorded_application_before_an_exclusion(job: &Job<'_>) {
+    let goal = job.selection.reference.goal_id;
+    let exclude = || super::exclude_employer_of(job.root, goal, job.source.vacancy_id.as_str());
+    let mail = || {
+        Store::new(job.root)
+            .write_history(|tx| {
+                history::claim_application(
+                    job.root,
+                    tx,
+                    &job.source,
+                    &Uuid::new_v4().to_string(),
+                    history::SubmissionChannel::Mail,
+                    super::super::employer_exclusions::Contact::FORM,
+                )
+                .map(|_| ())
+            })
+            .err()
+            .map(|error| error.code)
+    };
+    let portal = || {
+        history::claim_portal(job.root, &job.source, &Uuid::new_v4().to_string())
+            .err()
+            .map(|error| error.code)
+    };
+    let submission = |attempt: Uuid| {
+        Store::new(job.root)
+            .write_history(|tx| {
+                history::claim_filled_form(job.root, tx, &job.source, &attempt.to_string())
+            })
+            .err()
+            .map(|error| error.code)
+    };
+
+    let excluded = exclude();
+    let stopped = Some("employer_excluded");
+    // From another goal the saved job names no employer, which asks as well.
+    assert_eq!(job.refusals(), [stopped, Some("employer_unknown")]);
+    assert_eq!([mail(), portal()], [stopped; 2]);
+    super::allow_employer_again(job.root, goal, excluded);
+
+    let filled = job.fill(true);
+    let excluded = exclude();
+    let recorded = Some("duplicate_application");
+    assert_eq!(job.refusals(), [recorded; 2]);
+    assert_eq!([mail(), portal()], [recorded; 2]);
+    assert_eq!(submission(Uuid::new_v4()), recorded);
+    assert_eq!(submission(filled.attempt), stopped);
+    super::allow_employer_again(job.root, goal, excluded);
+    job.stop(&filled, Answer::NotSubmitted).unwrap();
+    assert!(!job.reserved());
 }
 
 fn a_submission_and_a_stop_at_once(job: &Job<'_>) {

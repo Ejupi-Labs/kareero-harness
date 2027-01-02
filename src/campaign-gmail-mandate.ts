@@ -177,7 +177,7 @@ function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, n
   const again = holds ? ` Kareero tries again ${nextTry(nextAt)}.` + (others ? ' Your other approvals continue.' : '') : '';
   if (check.damaged) {
     return `Kareero’s saved searches or saved jobs are damaged. The check ${when} sent nothing.`
-      + (holds ? ` Nothing is sent from them until they can be read. Kareero tries again ${nextTry(nextAt)}.`
+      + (holds ? ` This approval sends nothing until they can be read. Kareero tries again ${nextTry(nextAt)}.`
         + ' Close Kareero and open it again. If this stays, Kareero cannot repair the damaged file.' : '');
   }
   if (check.reason === 'vacancy_unreachable') {

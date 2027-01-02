@@ -742,10 +742,8 @@ impl Ready {
             .map_err(|_| AgentError::new("campaign_changed"))?;
         // A repeated search can save a posting again after it was applied to. Of
         // that one nobody is told that nothing was sent.
-        if history::already_applied(root, tx, &posting)? {
-            return self
-                .hold(tx, mandate, "duplicate_application", at)
-                .map(Some);
+        if let Some(recorded) = history::already_applied(root, tx, &posting)? {
+            return self.hold(tx, mandate, recorded, at).map(Some);
         }
         let employer = posting
             .organization
@@ -839,7 +837,7 @@ impl Ready {
             let contact = self.contact(&source);
             Ok(
                 employer_exclusions::stopped_posting(root, db, &goal, &source, contact)?.is_some()
-                    || history::already_applied(root, db, &source)?,
+                    || history::already_applied(root, db, &source)?.is_some(),
             )
         })?;
         if passed_over != Some(false) {
@@ -3350,6 +3348,51 @@ pub(crate) mod tests {
         (turn, reads.get())
     }
 
+    /// A posting which the imported history lists is named as an entry to
+    /// review, also when a check found it changed or closed since.
+    async fn an_imported_entry_is_named_for_review(
+        root: &Path,
+        goal: Uuid,
+        approval: &str,
+        (first, mail): (Uuid, &SyntheticMail),
+        at: i64,
+    ) {
+        use campaign::source_check::Found;
+        for found in [Found::Unchanged, Found::Changed, Found::Closed] {
+            let profile = copy_profile(root);
+            let root = profile.path();
+            checked(root, at, found);
+            let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+            Store::new(root)
+                .write_history(|tx| {
+                    tx.execute(
+                        "INSERT INTO history_rows VALUES ('synthetic','1','review_required',?1,NULL)",
+                        [posting],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            let sent = SyntheticMail {
+                id: mail.id.clone(),
+                generation: mail.generation.clone(),
+                messages: Mutex::default(),
+            };
+            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+            let case = format!("{found:?}");
+            assert_eq!(
+                turn["reason"], "application_history_requires_review",
+                "{case}: {turn}"
+            );
+            assert_eq!(reads, 0, "{case}");
+            assert!(sent.messages.lock().unwrap().is_empty(), "{case}");
+            let listed = listed_approval(&list(root, goal, at, true).unwrap(), approval);
+            assert_eq!(listed["used"], 0, "{case}");
+            let passed = &listed["lastCheck"][SET_ASIDE];
+            assert!(passed.as_array().is_none_or(Vec::is_empty), "{case}");
+            assert_ne!(next_ready(root, at).unwrap().unwrap().assessment_id, first);
+        }
+    }
+
     async fn an_old_read_is_made_again_before_sending(
         root: &Path,
         goal: Uuid,
@@ -3871,8 +3914,25 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
-        an_old_read_is_made_again_before_sending(root, goal, &id, [ids[8], ids[9]], &mail, now())
-            .await;
+        // On the heap: this journey is close to the stack of a test thread. New
+        // cases belong in functions of their own.
+        Box::pin(an_old_read_is_made_again_before_sending(
+            root,
+            goal,
+            &id,
+            [ids[8], ids[9]],
+            &mail,
+            now(),
+        ))
+        .await;
+        Box::pin(an_imported_entry_is_named_for_review(
+            root,
+            goal,
+            &id,
+            (ids[8], &mail),
+            now(),
+        ))
+        .await;
         a_trouble_at_gmail_holds_the_approval(root, goal, now()).await;
         an_unread_approval_keeps_new_employers_waiting(root, goal, [&narrow_id, &id], &mail, now())
             .await;

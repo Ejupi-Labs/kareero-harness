@@ -656,13 +656,13 @@ fn check_recorded(
     Ok(())
 }
 
-/// Whether an application to this official posting is already recorded, so that
-/// nobody may be told that nothing was sent to it.
+/// Why an application to this official posting counts as recorded, if one does:
+/// then nobody may be told that nothing was sent to it.
 pub(super) fn already_applied(
     root: &Path,
     db: &Connection,
     posting: &crate::vacancy_assessment::official_observation::OfficialObservation,
-) -> Result<bool> {
+) -> Result<Option<&'static str>> {
     let identity = &posting.identity;
     let key = posting_key(
         &format!("{}:{}", identity.authority, identity.tenant),
@@ -678,14 +678,14 @@ pub(super) fn already_applied(
         posting.source_url.clone()
     };
     match check_recorded(root, db, &key, Some(&publication), None) {
-        Ok(()) => Ok(false),
+        Ok(()) => Ok(None),
         Err(error)
             if matches!(
                 error.code,
                 "duplicate_application" | "application_history_requires_review"
             ) =>
         {
-            Ok(true)
+            Ok(Some(error.code))
         }
         Err(error) => Err(error),
     }
