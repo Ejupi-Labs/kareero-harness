@@ -22,7 +22,7 @@ Use a separately recognized, versioned Materials schema extension for immutable 
 
 ## Delete a replaced or removed photo
 
-A confirmed photo is kept in the Materials store as raw pixels, up to 50 MB each. Saved, exported and sent files, previews and system backups are separate copies, and deleting the kept pixels changes none of them. Removing a save journal does not erase the disk.
+A confirmed photo is kept in the Materials store as raw pixels, up to 50 MB each. Saved, exported and sent files and system backups are separate copies, and deleting the kept pixels changes none of them. The Word file of a review which was never saved also holds the photo, and [leaves the store](#reviews-which-were-never-saved). Removing a save journal does not erase the disk.
 
 Kept pixels leave the store at three moments: with each photo change, when the person leaves the page which compares the two CV layouts after a removal, and after the window opens for what earlier versions left.
 
@@ -44,9 +44,9 @@ An earlier Kareero shows the current photo of a store cleaned this way, and offe
 | On a later visit, if the removed photo is still kept | "A photo you removed is still kept for this CV. Undo can bring it back. When you leave this page, Kareero deletes this copy." |
 | After one picture replaces another | "Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. Any other photo change deletes it." |
 | After Undo which left a picture for another one, or for none | "Previous photo choice restored. Kareero deleted the copy it kept of the photo chosen before Undo." |
-| Added after Remove and after a replacement | "Any preview or file you already made with the earlier photo still contains it." |
+| Added after Remove and after a replacement | "Any saved file you already made with the earlier photo still contains it." |
 
-The words about Undo are said only while the page offers Undo. A removal or a replacement without it says "Photo removed from this CV." or "Photo confirmed for this CV." and the added sentence. A first picture and a new crop keep "Photo confirmed for this CV.", and Undo which left no picture behind keeps "Previous photo choice restored." No text says that a photo is gone or erased. A change which removes pictures from unsaved previews changes "preview or file" to "saved file".
+The words about Undo are said only while the page offers Undo. A removal or a replacement without it says "Photo removed from this CV." or "Photo confirmed for this CV." and the added sentence. A first picture and a new crop keep "Photo confirmed for this CV.", and Undo which left no picture behind keeps "Previous photo choice restored." No text says that a photo is gone or erased.
 
 Verify that after photos A, B and C only B and C remain, Undo shows B, a new crop of the same picture keeps it and another CV's photo is untouched. A search of the closed store finds no distinctive part of A's pixels, a change leaves the older pictures of an earlier version for the clean-up, and a Word file saved with A opens byte for byte. A process killed at either cut of the save leaves the old photo with its Undo or the new one with its Undo. Record the time with the largest photo: another process waits at most 500 ms for this store.
 
@@ -90,6 +90,31 @@ Each picture leaves in a save of its own after a removal and at the clean-up, an
 Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: one save which deletes the largest photo took 0.26 to 0.3 s, just within that limit. A slower disk takes longer, and a save from another process which waits more than 500 ms is then refused. Each leftover can cause this at most once. The time of the whole save in an installed build, on Windows and on macOS is not measured.
 
 Verify: Remove, change the widths, preview, Undo: the photo is back. Remove, then Undo which is refused or still unanswered, then leave: the copy is kept. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. Old unused photos are cleared after the window opens, one for each save, no Undo photo among them, and a save from another connection during the clean-up succeeds. The start of the application runs that clean-up, and it pauses after each picture.
+
+### Reviews which were never saved
+
+**Review graphical CV** keeps the reviewed Word file, with the photo in it, beside the record of the review in the Materials store. **Save this document** first writes a claim beside them. A review without a claim and without a receipt was never saved: no version, export, packet or sent application can hold its file, and no page reads that file back.
+
+**The row keeps everything but the file.** The digest which names a review covers its record, and the record holds the length and digest of the file, not its bytes. So the file can be emptied while the record, the review digest, the goal and the place in History stay byte for byte. No table, column or layout number changes.
+
+- A store opened afterwards is an ordinary store. A Kareero which came before this rule opens it, reads every other review, and lists the emptied one as a review which it cannot verify ("The original document could not be verified."). It cannot save from it.
+- A copy of the store made before keeps the file. A copy made afterwards opens as the store does.
+- History lists the review with its vacancy as **Reviewed · File not kept**. Opening it shows the layout, the photo choice, the text in its reading order, and the size and digest which the file had, and says: "This review was never saved, and Kareero no longer keeps its Word file. Return to the editor to review the current CV before saving a separate file."
+- Such a review cannot be saved. A check of it says so, and a Save which was already on the way claims nothing. The editor then says "Kareero no longer keeps the Word file of that review, so nothing was saved from it. Review this CV again." and offers **Review graphical CV**, which makes a new review under a new identity.
+- A review with a claim or a receipt, saved or not yet confirmed, is never changed. Neither is a row whose record cannot be read or does not give its digest, for example one of a later version. Another CV's reviews are not touched.
+
+The files leave at the moments of the photo pictures, by the same saves:
+
+- **With a newer review of the same CV**, in the save which stores it.
+- **With each photo change**, in the save of the change. This holds also for a removal: Undo brings back the picture, and the CV can be reviewed again.
+- **When the person leaves the page after a removal**, the files which hold a picture leave with the removed picture, one for each save. This concerns a removal made with an earlier version.
+- **After the window opens**, the files which earlier versions and stopped saves left, one for each save, with the same pause, and before unused pages are filled. Only the reviews found when the clean-up began leave. A CV whose editor is open is skipped, and so is a review which the running Kareero has shown for saving. When nothing is left, a start writes nothing.
+
+A save stops together with what it was made for: either the new review, or the new photo choice, is stored and the earlier files are gone, or neither happens. One save empties at most 32 MB of such files, the newest first, and leaves the others for the clean-up; a file is at most 6 MB. Emptying keeps a copy of the file in the save journal while it saves, so a review or a photo change needs that room too, and is refused without it.
+
+The unused pages which a refused review leaves are filled as after a refused photo change.
+
+Verify: review with a photo, do not save, change the photo and review again: no part of the first file is in the closed store, History opens and describes the first review, and a saved file and its review read byte for byte. A newer review empties the earlier one. A process killed at either cut of the save leaves both the earlier file and the earlier state, or neither. A start empties what an earlier version left, one for each save, and a second start writes nothing. A claimed review keeps its file. The time of these saves in an installed build, on Windows and on macOS is not measured.
 
 ## Review, file and history
 
