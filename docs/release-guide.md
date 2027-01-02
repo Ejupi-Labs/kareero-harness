@@ -23,7 +23,7 @@ On Linux, these do not carry over:
 - applications recorded as sent elsewhere, private company notes and employer exclusions
 - assessments of openings that Kareero had verified
 - saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
-- the pairing of a browser, if the data folder now has another path. When you install Kareero for your data there, the installer says how to pair the browser again.
+- the pairing of a browser, if the data folder now has another path. When you install Kareero for your data there, the installer says how to pair the browser again. If `~/.local/bin` still has the links of the earlier installation, the installer first names them and stops: remove them and install again.
 
 On every system, these do not carry over:
 

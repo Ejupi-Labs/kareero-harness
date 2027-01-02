@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -269,6 +270,19 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         self.assertIn("Kareero itself is ready to use.", words)
         self.assertIn("Reason: " + reason, words)
         self.assertNotIn("run the command again", words)
+        self.assertNotIn("path without links", words)
+
+    def refused_by_firefox(self, words, reason):
+        self.assertIn("Firefox cannot send listings to Kareero:", words)
+        self.assertIn("Reason: " + reason, words)
+        self.assertNotIn(" pair ", words)
+
+    def refuses(self):
+        """Whether the paired Firefox receiver gets no further than its start."""
+        receiver = json.loads(self.manifest.read_bytes())["path"]
+        done = subprocess.run([receiver, str(self.manifest), ADDON], env=self.env, input=b"",
+                              capture_output=True, timeout=20)
+        return done.returncode != 0
 
     def test_update_and_rollback_give_the_receiver_of_the_active_release(self):
         for browser in ("chrome", "firefox"):
@@ -363,11 +377,87 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                 self.paste(words)
                 self.has_receiver_of(self.current)
                 self.still_confirmed()
-                # A right pairing behind a link is no matter of the release.
+                # Behind a link, Chrome keeps working and Firefox does not.
+                written = self.pairing_files()
                 folder.rename(moved)
                 folder.symlink_to(moved)
-                self.assertEqual(self.install(self.current), "")
+                if browser == "chrome":
+                    self.assertEqual(self.install(self.current), "")
+                    self.assertEqual(self.manage("status"), "")
+                    continue
+                self.assertTrue(self.refuses(), "the receiver did not refuse")
+                self.refused_by_firefox(self.install(self.current), reason)
+                self.refused_by_firefox(self.manage("status"), reason)
+                folder.unlink()
+                moved.rename(folder)
+                self.assertTrue(self.pairing_files() == written, "a pairing which is right was written")
+                self.still_confirmed()
+
+    def test_a_shared_folder_of_a_right_pairing_is_named_for_firefox_only(self):
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser):
+                self.start(browser)
+                self.install(self.current)
+                folder = self.manifest.parent
+                folder.chmod(0o777)
+                if browser == "chrome":
+                    self.assertEqual(self.install(self.current), "")
+                    self.assertEqual(self.manage("status"), "")
+                    continue
+                self.assertTrue(self.refuses(), "the receiver did not refuse")
+                for words in (self.install(self.current), self.manage("status")):
+                    self.refused_by_firefox(words, f"{folder} is shared")
+                    self.assertIn("chmod go-w", words)
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o777)
+                folder.chmod(0o700)
                 self.assertEqual(self.manage("status"), "")
+                self.still_confirmed()
+
+    def test_a_data_folder_copied_to_another_home_gets_the_files_to_move(self):
+        self.start()
+        registration = (self.manifest.stat().st_ino, self.manifest.read_bytes())
+        old_manifest, old_app = self.manifest, self.app
+        home = self.home.with_name("another home")
+        home.mkdir(mode=0o700)
+        (home / "data").mkdir(mode=0o700)
+        shutil.copytree(old_app, home / "data" / old_app.name)
+        self.use(home)
+        words = self.install(self.current)
+        self.warned(words, "The browser's registration does not fit")
+        self.assertNotIn("kareero-distribution", words)
+        listed = self.move_listed_files_and_pair(words)
+        self.assertCountEqual(listed, [self.record, self.app / "listing-companion.origin", self.copy])
+        self.assertTrue((old_manifest.stat().st_ino, old_manifest.read_bytes()) == registration,
+                        "the other home's browser was registered again")
+
+    def test_links_of_an_installation_in_another_data_folder_are_named_and_left(self):
+        self.start(pair=False)
+        links = sorted((self.home / ".local/bin").iterdir())
+        targets = [os.readlink(link) for link in links]
+        former = self.env["XDG_DATA_HOME"]
+        self.env["XDG_DATA_HOME"] = str(self.home / "moved data")
+
+        def refused():
+            done = subprocess.run([sys.executable, "-B", str(self.current / "linux_install.py"), "install"],
+                                  env=self.env, capture_output=True, text=True, timeout=30)
+            self.assertEqual((done.returncode, done.stdout), (1, ""))
+            return done.stderr
+
+        words = refused()
+        self.assertIn(f"The Kareero installation in {former}/kareero-programs, which is in another data folder,",
+                      words)
+        self.assertIn("The installer removes none of them.", words)
+        self.assertCountEqual([line.strip() for line in words.splitlines() if line.startswith("  ")],
+                              [str(link) for link in links])
+        self.assertTrue([os.readlink(link) for link in links] == targets, "a link changed")
+        for link in links:
+            link.unlink()
+        self.install(self.current)
+        # Any other link stays a different program.
+        cli = self.home / ".local/bin/kareero-cli"
+        cli.unlink()
+        cli.symlink_to("/bin/true")
+        self.assertIn(f"A different program owns {cli}.", refused())
 
     def test_status_names_a_missing_copy(self):
         self.start()
@@ -399,16 +489,19 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                     self.assertIn("revision", json.loads(done.stdout))
 
     def test_the_printed_commands_reach_a_pairing_below_another_configuration_folder(self):
-        self.start(config="chosen folder")
-        self.env["CHROME_CONFIG_HOME"] = self.env.pop("XDG_CONFIG_HOME")
-        with self.copy.open("ab") as stream:
-            stream.write(b" ")
-        words = self.install(self.current)
-        self.assertIn("CHROME_CONFIG_HOME=", words)
-        self.copy.rename(self.home / "moved")
-        self.paste(words)
-        self.has_receiver_of(self.current)
-        self.still_confirmed()
+        outside = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="paired-config-"))).resolve()
+        for config in ("chosen folder", str(outside / "chosen folder")):
+            with self.subTest(outside=config.startswith("/")):
+                self.start(config=config)
+                self.env["CHROME_CONFIG_HOME"] = self.env.pop("XDG_CONFIG_HOME")
+                with self.copy.open("ab") as stream:
+                    stream.write(b" ")
+                words = self.install(self.current)
+                self.assertIn("CHROME_CONFIG_HOME=", words)
+                self.copy.rename(self.home / "moved")
+                self.paste(words)
+                self.has_receiver_of(self.current)
+                self.still_confirmed()
 
     def test_a_rollback_which_meets_a_shared_folder_keeps_the_earlier_release(self):
         self.start()

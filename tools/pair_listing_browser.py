@@ -264,18 +264,18 @@ def shared_directory(path, owner):
 def linked_folder(directory):
     return RegistrationError(
         f"{directory} is a link. Kareero does not use a folder which is reached through a link. "
-        "Put the real folder there, or use a path without links."
+        "Put the real folder there."
     )
 
 
-def ensure_directory(path):
+def ensure_directory(path, create=True):
+    """Make the folder if asked, and refuse one which is linked or shared."""
     # Accept a user's normal home, system ancestors, and sticky temp roots used
     # by isolated profiles. Nothing writable by another user may parent a file.
     for directory in (*reversed(path.parents), path):
-        try:
-            directory.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
+        if create:
+            with contextlib.suppress(FileExistsError):
+                directory.mkdir(mode=0o700)
         metadata = directory.lstat()
         if stat.S_ISLNK(metadata.st_mode):
             raise linked_folder(directory)
@@ -293,7 +293,12 @@ def ensure_directory(path):
 
 def read_file(path, limit, mode=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    descriptor = os.open(path, flags)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP and os.path.islink(path):
+            raise RegistrationError(f"A link is where a file belongs: {path}") from None
+        raise
     # Python would report a folder by the number of the open file, without its path.
     if stat.S_ISDIR(os.fstat(descriptor).st_mode):
         os.close(descriptor)
@@ -388,6 +393,16 @@ def parsed_record(path):
         or Path(record["manifestPath"]).parts[-3:] != (*BROWSERS[record["browser"]].parts, HOST_NAME + ".json")
     ):
         raise RegistrationError("Invalid installation identity.")
+    registration = record["manifestPath"]
+    try:
+        possible = b"\0" not in os.fsencode(registration)
+    except UnicodeError:
+        possible = False
+    if not possible:
+        shown = "".join(c if c.isprintable() else repr(c)[1:-1] for c in registration)
+        raise RegistrationError(
+            f"The record of the pairing, {path}, names a registration at a path which no file can have: {shown}"
+        )
     files = record["files"]
     if not isinstance(files, dict) or set(files) != set(MODES):
         raise RegistrationError("Invalid installation inventory.")

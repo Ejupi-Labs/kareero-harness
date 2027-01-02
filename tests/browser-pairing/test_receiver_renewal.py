@@ -209,6 +209,48 @@ class ReceiverRenewal(unittest.TestCase):
         copy.mkdir()
         self.refused("A folder is where a file belongs: .*kareero-listing-host")
 
+    def test_a_link_in_place_of_a_file_and_an_impossible_path_are_said_in_words(self):
+        self.paired()
+        for name, path in (("copy", self.paths["executable"]), ("record", self.record)):
+            with self.subTest(name=name):
+                target = self.root / "elsewhere"
+                path.rename(target)
+                path.symlink_to(target)
+                self.refused(f"A link is where a file belongs: .*{path.name}")
+                path.unlink()
+                target.rename(path)
+        value = json.loads(self.record.read_bytes())
+        for character, shown in (("\0", r"\\x00"), ("\ud800", r"\\ud800")):
+            with self.subTest(shown=shown):
+                self.record.write_bytes(self.tool.json_bytes({**value, "manifestPath": character + value["manifestPath"]}))
+                self.refused("listing-host-install.json, names a registration at a path which no file can have: " + shown)
+
+    def test_the_folder_of_the_old_copy_is_flushed_before_the_record_is_replaced(self):
+        self.paired()
+        copy = self.paths["executable"]
+        calls = []
+        unlink, flush, replace = Path.unlink, self.tool.flush_directory, os.replace
+
+        def removing(path, *args, **kwargs):
+            calls.append(("remove", path))
+            unlink(path, *args, **kwargs)
+
+        def flushing(path):
+            calls.append(("flush", path))
+            flush(path)
+
+        def replacing(source, target):
+            calls.append(("replace", target))
+            replace(source, target)
+
+        with (unittest.mock.patch.object(Path, "unlink", removing),
+              unittest.mock.patch.object(self.tool, "flush_directory", flushing),
+              unittest.mock.patch.object(self.tool.os, "replace", replacing)):
+            self.assertIs(self.tool.renew(self.app, self.new), True)
+        removed, replaced = calls.index(("remove", copy)), calls.index(("replace", self.record))
+        self.assertLess(removed, replaced)
+        self.assertTrue(("flush", copy.parent) in calls[removed:replaced], "no flush between removal and record")
+
     def test_a_copied_data_folder_and_another_registration_text_are_refused(self):
         self.paired()
         copy = self.home / "copied" / "com.ejupilabs.kareero"

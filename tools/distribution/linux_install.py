@@ -18,8 +18,8 @@ import uuid
 
 sys.dont_write_bytecode = True
 from pair_listing_browser import (BROWSERS, absolute, configuration, ensure_directory, flush_directory,
-                                  inspect_pairing, paths_for, read_file, read_record, refuse_linked_folders,
-                                  renew, write_new)
+                                  inspect_pairing, paths_for, read_file, read_record, recorded_paths,
+                                  refuse_linked_folders, renew, write_new)
 
 SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
@@ -319,10 +319,20 @@ def entry_points(q, root, bin_dir, apps, secret_helper):
     menu = apps / "com.ejupilabs.kareero.desktop"
     desired = desktop_entry(bin_dir / "kareero", payload / "kareero-mark.png")
     # Check every collision before creating any shared user entry.
+    elsewhere = {}
     for name, file in links.items():
         path = bin_dir / name
         if os.path.lexists(path) and (not path.is_symlink() or os.readlink(path) != str(payload / file)):
-            raise ValueError(f"A different program owns {path}.")
+            target = Path(os.readlink(path) if path.is_symlink() else "")
+            if not target.is_absolute() or target.parts[-4:] != (root.name, "current", "payload", file):
+                raise ValueError(f"A different program owns {path}.")
+            elsewhere.setdefault(target.parents[2], []).append(str(path))
+    if elsewhere:
+        other, found = next(iter(elsewhere.items()))
+        raise ValueError("\n".join([
+            f"The Kareero installation in {other}, which is in another data folder, owns these links:",
+            *("  " + path for path in found),
+            "Remove them, then run the installer again. The installer removes none of them."]))
     if os.path.lexists(menu) and read(menu, 8192) != desired:
         raise ValueError(f"A different desktop entry exists: {menu}")
     if q == "verify":
@@ -370,15 +380,19 @@ def pairing_commands(record, manager):
     None when they cannot reach its registration."""
     browser = record["browser"]
     folder = absolute(record["manifestPath"]).parents[2]
+    home = absolute(os.environ["HOME"])
     settings, origin = {"XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME")}, ""
     if browser == "firefox":
         if folder != configuration(browser):
             return None
     else:
-        if not folder.is_dir():
+        # A folder below another home belongs to the browser of that home,
+        # unless this person chose it.
+        chosen = folder == Path(os.environ.get("CHROME_CONFIG_HOME") or "")
+        if not folder.is_dir() or not (folder.is_relative_to(home) or chosen):
             return None
         origin = " --extension-origin " + shlex.quote(record["origin"])
-        if (folder != absolute(os.environ["HOME"]) / ".config"
+        if (folder != home / ".config"
                 or os.environ.get("CHROME_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")):
             settings["CHROME_CONFIG_HOME"] = str(folder)
     run = " ".join([*(f"{name}={shlex.quote(value)}" for name, value in settings.items() if value),
@@ -420,6 +434,16 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         elif renew(app, receiver):
             say(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
                 "is now the one of this release.")
+            return
+        # The copy is right. Firefox also refuses the folders which lead to it.
+        if record["browser"] == "firefox":
+            try:
+                for path in (record_path, *recorded_paths(app, record).values()):
+                    ensure_directory(path.parent, create=False)
+            except (OSError, ValueError) as error:
+                say("Firefox cannot send listings to Kareero: its receiver, the program which passes your listings "
+                    "to Kareero, refuses a folder of the pairing. The pairing is kept, and Kareero itself is ready "
+                    "to use.", f"Reason: {error}")
     # The release is already selected. No fault of the pairing may undo or hide that.
     except Exception as error:
         if commands:
