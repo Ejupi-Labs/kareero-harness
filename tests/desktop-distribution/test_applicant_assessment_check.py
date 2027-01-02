@@ -89,6 +89,8 @@ class AssessmentChecks(unittest.TestCase):
 
     def result(self, case):
         observed = "\n".join([*progress(case), CHECKS[case]]) if case in REPORT_STEPS else CHECKS[case]
+        if case == driver.BESIDE_LEFT_FOLDER:
+            observed = "\n".join([*driver.FOLLOW_RETRY, observed])
         return (f"running 1 test\ntest {CASES[case]} ... ok\n\nsuccesses:\n\n"
                 f"---- {CASES[case]} stdout ----\n{observed}\n"
                 "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 826 filtered out; "
@@ -167,8 +169,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 308)
-        self.assertEqual(len(set(CASES.values())), 308)
+        self.assertEqual(len(CASES), 309)
+        self.assertEqual(len(set(CASES.values())), 309)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -657,6 +659,7 @@ class AssessmentChecks(unittest.TestCase):
             "finish_completes_a_saved_first_follow_without_following_again",
             "finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing",
             "a_full_company_log_offers_no_further_set_up",
+            "a_follow_refused_beside_a_left_folder_is_not_saved_and_offered_again",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:

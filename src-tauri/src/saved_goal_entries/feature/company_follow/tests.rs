@@ -732,6 +732,7 @@ pub(crate) fn assert_direct_company_follow(
                 };
                 let first = ready.first_provisioning();
                 let original_unused = ShelfAttestation::NeverUsed {
+                    abandoned: Vec::new(),
                     namespace: first.namespace,
                     migration_operation: first.migration_operation,
                     migration_intent: first.migration_intent,
@@ -864,11 +865,13 @@ pub(crate) fn assert_direct_company_follow(
 fn retry_lifecycle_does_not_restore_an_earlier_namespace_phase() {
     let empty = ShelfAttestation::Unextended;
     let never_used = ShelfAttestation::NeverUsed {
+        abandoned: Vec::new(),
         namespace: Uuid::new_v4(),
         migration_operation: Uuid::new_v4(),
         migration_intent: [5; 32],
     };
     let other_namespace = ShelfAttestation::NeverUsed {
+        abandoned: Vec::new(),
         namespace: Uuid::new_v4(),
         migration_operation: Uuid::new_v4(),
         migration_intent: [9; 32],

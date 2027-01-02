@@ -1874,6 +1874,30 @@ fn set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself() 
     let first = list.stop_after("directory_created");
     list.set_up(true);
     let second = list.stop_after("main_created");
+    // A copy under a recorded name is not the recorded folder or database.
+    // The originals stay beside it, under a name which is no company folder.
+    let folder = list.folder();
+    let aside = list.writing().join("set-aside");
+    let move_all = |from: &Path, to: &Path| {
+        for file in fs::read_dir(from).unwrap() {
+            let file = file.unwrap();
+            fs::rename(file.path(), to.join(file.file_name())).unwrap();
+        }
+    };
+    fs::rename(&folder, &aside).unwrap();
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+        .create(&folder)
+        .unwrap();
+    move_all(&aside, &folder);
+    list.offers_nothing();
+    move_all(&folder, &aside);
+    fs::remove_dir(&folder).unwrap();
+    fs::rename(&aside, &folder).unwrap();
+    let original = list.writing().join("set-aside");
+    fs::rename(list.database(), &original).unwrap();
+    fs::copy(&original, list.database()).unwrap();
+    list.offers_nothing();
+    fs::rename(&original, list.database()).unwrap();
     // A moved folder offers nothing until it is back.
     let folder = list.folder();
     let moved = list.writing().join("moved-away");
@@ -1909,7 +1933,32 @@ fn set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself() 
 
 #[test]
 #[ignore = "needs an isolated account"]
+fn a_follow_refused_beside_a_left_folder_is_not_saved_and_offered_again() {
+    let list = StoppedList::confirm();
+    list.stop_after("directory_created");
+    let left = list.folder();
+    list.set_up(true);
+    assert!(left.is_dir());
+    let native = FirstApplicantAuthority::new(list.config.clone());
+    // One follow is refused for a moment. Check says that nothing was saved
+    // and offers the retry, which saves.
+    crate::saved_goal_entries::assert_direct_company_follow(
+        &list.config,
+        &list.location,
+        &native,
+        list.goal,
+        goal(&list.location),
+    );
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK a_follow_refused_beside_a_left_folder_is_not_saved_and_offered_again"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
 fn finish_completes_a_saved_first_follow_without_following_again() {
+    stop_here_when_asked();
+    let test = "finish_completes_a_saved_first_follow_without_following_again";
     let list = StoppedList::confirm();
     let follow = list.fresh();
     let confirmations = Cell::new(0);
@@ -1936,6 +1985,22 @@ fn finish_completes_a_saved_first_follow_without_following_again() {
     let saved = list.everything();
     assert_eq!(list.press(SET_UP).1, Err(json!("unavailable")));
     assert!(list.everything() == saved, "a saved company was abandoned");
+
+    // A saved outcome which is not the one recorded for this first follow.
+    let pair = pair_bytes(&list.database());
+    edit_controlled_company_pair(&list.folder(), |rows| {
+        rows.execute(
+            "UPDATE followed_company_follow_outcomes SET intent_digest=zeroblob(32)",
+            [],
+        )?;
+        Ok(())
+    });
+    list.offers_nothing();
+    write_pair_back(&list.database(), &pair);
+    // A later save which stopped in a list that never became ready.
+    list.stop_in_the_recorded_journal(|database| stop_a_save(test, database, SYNCED_CHANGE));
+    list.offers_nothing();
+    write_pair_back(&list.database(), &pair);
 
     let (before, result, after) = list.press(FINISH);
     assert_eq!((before, result), (unfinished.clone(), Ok(())));
@@ -1978,6 +2043,13 @@ fn finish_completes_a_saved_first_follow_without_following_again() {
         .set_len(last as u64)
         .unwrap();
     assert_eq!(list.events().last().unwrap(), "journal_created");
+    // The registry says ready beside two empty files: a company was lost, so
+    // the list is never set up again.
+    let pair = pair_bytes(&list.database());
+    fs::write(list.database(), []).unwrap();
+    fs::write(journal_of(&list.database()), []).unwrap();
+    list.offers_nothing();
+    write_pair_back(&list.database(), &pair);
     let (before, result, after) = list.press(FINISH);
     assert_eq!((before, result), (unfinished, Ok(())));
     list.assert_listed(&after);

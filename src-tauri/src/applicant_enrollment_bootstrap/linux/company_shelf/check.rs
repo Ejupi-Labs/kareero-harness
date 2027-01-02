@@ -3,7 +3,7 @@
 use super::super::company_consent::ConfirmedFollow;
 use super::{
     CompanyPair, CompanyReader, DomainContinuity, NamespaceContinuity, PendingCompanyRead,
-    ReadyShelf, ShelfAttestation, follow, no_apparent_company_namespace,
+    ReadyShelf, ShelfAttestation, follow, only_abandoned_company_namespaces,
 };
 use crate::saved_goal_entries::{CompanyWritingRoot, Unavailable};
 use private_sqlite::{PreparedRows, PrivateStoreUnavailable, read_prepared_pair};
@@ -181,7 +181,9 @@ enum RetryRelease {
 
 fn empty_namespace(root: &CompanyWritingRoot<'_>) -> Result<NamespaceContinuity, Unavailable> {
     let names = NamespaceContinuity::observe_all(root.directory).map_err(|_| Unavailable)?;
-    if !no_apparent_company_namespace(root.directory).map_err(|_| Unavailable)? || !names.current()
+    if !only_abandoned_company_namespaces(root.directory, &root.attestation)
+        .map_err(|_| Unavailable)?
+        || !names.current()
     {
         return Err(Unavailable);
     }
@@ -210,6 +212,7 @@ impl PendingFollowRetry {
                 namespace,
                 migration_operation,
                 migration_intent,
+                ..
             } => {
                 follow
                     .migration_digest(*namespace, *migration_operation)

@@ -12,7 +12,7 @@ const states: Record<StoppedShelf['status'], StoppedState> = {
   unusable: 'cannot-use',
 };
 
-type ReadShelf = Exclude<CompanyShelf, { status: 'unavailable' } | StoppedShelf>;
+export type ReadShelf = Exclude<CompanyShelf, { status: 'unavailable' } | StoppedShelf>;
 
 export function isStoppedShelf(shelf: CompanyShelf): shelf is StoppedShelf {
   return Object.hasOwn(states, shelf.status);
@@ -29,8 +29,11 @@ export function stoppedFollowedCompanies(options: {
   current: () => boolean;
   open: (shelf: ReadShelf) => void;
   remember: (status: string) => void;
+  /** Where the state stands, when the page keeps typed words beside it. The
+   * state, the words and their controls are all inside `page`. */
+  beside?: { panel: HTMLElement; page: HTMLElement; holding(): boolean };
 }): { status: string; show(): void } {
-  const { content, native, current, open, remember } = options;
+  const { content, native, current, open, remember, beside } = options;
   const doc = content.ownerDocument;
   let busy = false;
 
@@ -54,7 +57,7 @@ export function stoppedFollowedCompanies(options: {
   }
 
   function place(shown: ReturnType<typeof block>) {
-    content.querySelector('[data-followed-companies-workspace]')?.replaceChildren(...shown.elements);
+    (beside?.panel ?? content.querySelector('[data-followed-companies-workspace]'))?.replaceChildren(...shown.elements);
   }
 
   async function press(shelf: StoppedShelf, button: HTMLButtonElement, action: StoppedAction) {
@@ -80,10 +83,13 @@ export function stoppedFollowedCompanies(options: {
     const owns = held.ownsFocus();
     const heading = content.querySelector<HTMLElement>('#followed-companies-heading');
     if (next && next.status !== 'unavailable' && !isStoppedShelf(next)) {
-      content.querySelector('[data-followed-companies-workspace]')?.replaceChildren();
+      // Focus on the typed words goes with them when they are shown again.
+      const held = !!beside?.page.contains(doc.activeElement);
+      const unsaved = beside?.holding();
+      if (!beside) content.querySelector('[data-followed-companies-workspace]')?.replaceChildren();
       open(next);
-      announce(stoppedActionDone('followed company', states[shelf.status]));
-      if (owns) heading?.focus();
+      announce(stoppedActionDone('followed company', states[shelf.status], unsaved));
+      if (owns || held) heading?.focus();
       return;
     }
     // The same state, or none at all, leaves this action without an answer.

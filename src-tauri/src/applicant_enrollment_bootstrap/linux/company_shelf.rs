@@ -177,6 +177,24 @@ pub(super) fn no_apparent_company_namespace(directory: &File) -> Result<bool, Un
     no_other_company_namespace(directory, &[])
 }
 
+/// Whether the only company folders are those of attempts which were abandoned
+/// before the shelf which `attestation` describes.
+pub(super) fn only_abandoned_company_namespaces(
+    directory: &File,
+    attestation: &ShelfAttestation,
+) -> Result<bool, Unconfirmed> {
+    let abandoned = match attestation {
+        ShelfAttestation::NeverUsed { abandoned, .. } => abandoned.as_slice(),
+        _ => &[],
+    };
+    let names = abandoned
+        .iter()
+        .map(|namespace| namespace_name(*namespace))
+        .collect::<Result<Vec<_>, _>>()?;
+    let names: Vec<&CStr> = names.iter().map(CString::as_c_str).collect();
+    no_other_company_namespace(directory, &names)
+}
+
 /// This check only excludes other names. The caller must separately prove
 /// absence or the original physical identity of the nominated directory.
 pub(super) fn no_other_company_namespace(

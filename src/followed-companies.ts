@@ -8,10 +8,11 @@ import { mountOpenApplication } from './open-application';
 import type { OpenApplicationIntent, OpenApplicationNative } from './open-application-native';
 import { mountSavedEmployerExclusion, type SavedEmployerExclusionPort } from './excluded-employers';
 import { mountPrivateExperience, type PrivateExperiencePort } from './private-experience';
+import { isStoppedShelf, stoppedFollowedCompanies, type ReadShelf } from './followed-companies-stopped';
 import {
   companyText, officialPageUrl, type CompanyDetails, type CompanyFollowResult,
   type CompanyReview, type CompanyShelf, type CompanySource, type CompanySourceCheck,
-  type CompanySourceWebsite, type CompanySummary, type FollowedCompaniesNative,
+  type CompanySourceWebsite, type CompanySummary, type FollowedCompaniesNative, type StoppedShelf,
 } from './native-followed-companies';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -48,6 +49,21 @@ function companyLabel(company: Omit<CompanySummary, 'company'>) {
 
 function companyIdentity(company: Omit<CompanySummary, 'company'>) {
   return [company.name, company.officialDomain, company.qualifier].filter(Boolean).join(' · ');
+}
+
+/** Text which was typed for one follow and is not saved, or not confirmed. */
+type TypedFollow = { reason?: string; address?: string };
+
+const typed = (value: string) => value.trim() ? value : undefined;
+
+/** The question before typed text is cleared, with the button which clears it. */
+function clearing({ reason, address }: TypedFollow) {
+  return {
+    copy: !address ? 'Your reason for following will be cleared.'
+      : reason ? 'Your reason for following and the page address you typed will be cleared.'
+        : 'The page address you typed will be cleared.',
+    discard: reason ? 'Discard reason' : 'Discard address',
+  };
 }
 
 function sameLabel(a: Omit<CompanySummary, 'company'>, b: Omit<CompanySummary, 'company'>) {
@@ -139,7 +155,8 @@ export function mountFollowedCompanies(
   /** Words of the follow form, or typed there and not saved, which the page still holds. */
   let followForm: {
     mayLeave(): boolean;
-    closing?(): { reason: string; unsettled: boolean } | undefined;
+    holds?(): boolean;
+    closing?(): (TypedFollow & { unsettled: boolean }) | undefined;
   } | undefined;
 
   function mayLeave() {
@@ -147,7 +164,14 @@ export function mountFollowedCompanies(
       priorityVisit.panel.leave(priorityVisit.back);
       return false;
     }
-    return (followForm?.mayLeave() ?? true) && (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
+    // The question about typed words stands on the company, not on its priorities.
+    if (followForm?.holds?.()) priorityVisit?.back();
+    return (followForm?.mayLeave() ?? true) && mayActOnCompany();
+  }
+
+  /** An action which stays with the company keeps the typed reason. */
+  function mayActOnCompany() {
+    return (openApplication?.mayLeave() ?? true) && (privateNote?.mayLeave() ?? true);
   }
 
   function begin(markup: string) {
@@ -314,7 +338,7 @@ export function mountFollowedCompanies(
             <span class="company-row-identity">${companyLabel(company)}</span>
           </button></li>`).join('')}</ul>` : ''}
       </div>`);
-    const openForm = listen('open-form', signal, showForm);
+    const openForm = listen('open-form', signal, () => showForm());
     for (const row of host.querySelectorAll<HTMLButtonElement>('[data-company-row]')) {
       const company = companies.find(item => item.company === row.dataset.companyRow)!;
       row.addEventListener('click', () => openCompany(company), { signal });
@@ -337,10 +361,103 @@ export function mountFollowedCompanies(
     });
   }
 
-  function showForm() {
+  async function readStoppedList(): Promise<StoppedShelf | null> {
+    try {
+      const shelf = await native.readShelf();
+      return shelf && shelf.status !== 'unavailable' && isStoppedShelf(shelf) ? shelf : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The state of a list which stopped while the follow form was open, with the
+   * typed text beside it. Its action brings both back to the form. */
+  function showStoppedForm(shelf: StoppedShelf, words: TypedFollow, attempted: boolean) {
+    const held = host.contains(doc.activeElement) || doc.activeElement === doc.body;
+    const { active, signal } = begin(`
+      <section class="company-pane" aria-label="Follow a company">
+        <div data-company-stopped></div>
+        ${words.address ? `<div class="field" data-company-stopped-words>
+          <label for="company-stopped-address">Official company page</label>
+          <input id="company-stopped-address" readonly>
+        </div>` : ''}
+        ${words.reason ? `<div class="field" data-company-stopped-words>
+          <label for="company-stopped-reason">Why you follow</label>
+          <textarea id="company-stopped-reason" rows="6" readonly dir="auto"></textarea>
+        </div>` : ''}
+        <section data-company-unsaved aria-labelledby="company-unsaved-heading" hidden>
+          <h3 id="company-unsaved-heading" tabindex="-1">Leave without saving?</h3>
+          <p data-company-unsaved-copy></p>
+          <div class="actions">
+            ${companyButton('Stay here', 'keep')}
+            ${companyButton('Discard reason', 'discard')}
+          </div>
+        </section>
+      </section>`);
+    const page = host.querySelector<HTMLElement>('.company-pane')!;
+    const panel = find('stopped');
+    const content = host.closest<HTMLElement>('.followed-companies') ?? host;
+    const address = host.querySelector<HTMLInputElement>('#company-stopped-address');
+    const reason = host.querySelector<HTMLTextAreaElement>('#company-stopped-reason');
+    if (address) address.value = words.address!;
+    if (reason) reason.value = words.reason!;
+    let holding = !!(words.address || words.reason);
+    const unsaved = find('unsaved');
+    const focusState = () => (panel.querySelector<HTMLElement>('button')
+      ?? content.querySelector<HTMLElement>('#followed-companies-heading'))?.focus();
+    const visit = {
+      mayLeave() {
+        if (disposed || !holding) return true;
+        const { copy, discard } = clearing(words);
+        find('unsaved-copy').textContent = copy;
+        control('discard').textContent = discard;
+        unsaved.hidden = false;
+        host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
+        return false;
+      },
+      // Only a set up proves that the attempt saved no company.
+      closing: () => holding
+        ? { ...words, unsettled: attempted && shelf.status !== 'set_up_again' }
+        : undefined,
+    };
+    followForm = visit;
+    signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
+    listen('keep', signal, () => { unsaved.hidden = true; focusState(); });
+    listen('discard', signal, () => {
+      holding = false;
+      unsaved.hidden = true;
+      for (const field of host.querySelectorAll('[data-company-stopped-words]')) field.remove();
+      focusState();
+    });
+    const state = stoppedFollowedCompanies({
+      content, shelf, native, current: active, remember: () => {},
+      beside: { panel, page, holding: () => holding },
+      open: next => reopenForm(next, holding ? words : {}),
+    });
+    const status = content.querySelector('#followed-companies-status');
+    if (status) {
+      const answer = content.querySelector('#followed-companies-answer');
+      answer?.setAttribute('role', 'status');
+      answer?.setAttribute('aria-live', 'polite');
+      status.textContent = state.status;
+    }
+    state.show();
+    if (held) focusState();
+  }
+
+  function reopenForm(shelf: ReadShelf, words: TypedFollow) {
+    companies = shelf.status === 'available' ? shelf.companies : [];
+    showForm(words);
+  }
+
+  function showForm(words?: TypedFollow) {
     const { active, signal } = begin(`
       <section class="company-pane" aria-labelledby="company-form-heading">
         <h2 id="company-form-heading">Follow a company</h2>
+        ${words && companies.length ? `<section class="company-reason" data-company-followed>
+          <h3>Followed for this goal</h3>
+          <ul>${companies.map(company => `<li>${escapeHtml(companyIdentity(company))}</li>`).join('')}</ul>
+        </section>` : ''}
         <form data-company-lookup-form novalidate>
           <div class="field">
             <label for="company-official-page">Official company page</label>
@@ -376,6 +493,8 @@ export function mountFollowedCompanies(
       </section>`);
     const url = find<HTMLInputElement>('url');
     const reason = find<HTMLTextAreaElement>('reason-field');
+    url.value = words?.address ?? '';
+    reason.value = words?.reason ?? '';
     const reviewPanel = find('review');
     const confirmation = find('confirmation');
     const note = find('note');
@@ -395,14 +514,11 @@ export function mountFollowedCompanies(
 
     const unsaved = find('unsaved');
     function describeUnsaved() {
-      const typedReason = !!reason.value.trim();
-      const typedAddress = !!url.value.trim();
+      const question = clearing({ reason: typed(reason.value), address: typed(url.value) });
       find('unsaved-copy').textContent = frozenReason !== null && !notSaved && !committed
         ? 'This ends Check for this attempt. If the company was saved, you’ll see it when you open Followed companies again.'
-        : !typedAddress ? 'Your reason for following will be cleared.'
-          : typedReason ? 'Your reason for following and the page address you typed will be cleared.'
-            : 'The page address you typed will be cleared.';
-      control('discard').textContent = typedReason ? 'Discard reason' : 'Discard address';
+        : question.copy;
+      control('discard').textContent = question.discard;
       // Held fields cannot be written in, so the button says what it does.
       control('keep').textContent = frozenReason === null ? 'Keep writing' : 'Stay here';
     }
@@ -420,8 +536,9 @@ export function mountFollowedCompanies(
         return false;
       },
       closing() {
-        return unrecorded() && reason.value.trim()
-          ? { reason: reason.value, unsettled: frozenReason !== null && !notSaved && !committed }
+        return unrecorded()
+          ? { reason: typed(reason.value), address: typed(url.value),
+            unsettled: frozenReason !== null && !notSaved && !committed }
           : undefined;
       },
     };
@@ -488,6 +605,15 @@ export function mountFollowedCompanies(
       busy = null;
       if (!reply || reply.goal !== goalTitle) {
         if (reply) void native.retire(reply.review);
+        // A stopped list refuses every lookup. Say that, not that the page is wrong.
+        busy = 'lookup';
+        const stopped = await readStoppedList();
+        if (!active() || revision !== attempt || addressed !== url.value) return;
+        busy = null;
+        if (stopped) {
+          showStoppedForm(stopped, { address: typed(url.value), reason: typed(reason.value) }, false);
+          return;
+        }
         announce('The official company page could not be verified. Check the address and look it up again.');
       } else {
         reviewed = reply;
@@ -532,6 +658,15 @@ export function mountFollowedCompanies(
       const result = await (action === 'check' ? native.checkReview(token.review)
         : action === 'retry' && choice !== null ? native.retry(token.review, originalReason, choice)
           : native.submit(token.review, originalReason));
+      if (action === 'check' && result.status === 'unconfirmed' && active() && reviewed === token) {
+        // The follow may have left the list stopped, where Check can never confirm it.
+        const stopped = await readStoppedList();
+        if (stopped && active() && reviewed === token) {
+          focus.release();
+          showStoppedForm(stopped, { address: typed(url.value), reason: typed(reason.value) }, true);
+          return;
+        }
+      }
       const canMove = focus.owns();
       focus.release();
       if (!active() || reviewed !== token) return;
@@ -645,7 +780,8 @@ export function mountFollowedCompanies(
 
     const captureFollowActivation = protectActivationKeys(new Set([submit, check, retry, keep]), signal);
     update();
-    url.focus();
+    // A returning form leaves focus to the action which brought it back.
+    if (!words) url.focus();
   }
 
   function openCompany(company: CompanySummary, outcome?: string, typedReason?: string) {
@@ -679,22 +815,23 @@ export function mountFollowedCompanies(
     const detail = find('detail');
     const sourceNotice = find('source-note');
     const identity = companyIdentity(company);
-    let typed = typedReason || undefined;
+    let kept = typedReason || undefined;
     function forgetTyped() {
-      typed = undefined;
+      kept = undefined;
       host.querySelector('[data-company-typed-reason]')?.remove();
       host.querySelector('[data-company-unsaved]')?.remove();
     }
-    if (typed) {
+    if (kept) {
       const unsaved = find('unsaved');
       const visit = {
         mayLeave() {
-          if (disposed || !typed) return true;
+          if (disposed || !kept) return true;
           unsaved.hidden = false;
           host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
           return false;
         },
-        closing: () => typed ? { reason: typed, unsettled: false } : undefined,
+        holds: () => !!kept,
+        closing: () => kept ? { reason: kept, unsettled: false } : undefined,
       };
       followForm = visit;
       signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
@@ -885,7 +1022,7 @@ export function mountFollowedCompanies(
         attempted: CompanySourceCheck | 'website' | 'saved-draft', deliberate = false,
         kept?: () => OpenApplicationIntent | undefined): Promise<boolean> {
         // Words which go to the next page are not left behind.
-        if (!kept && !mayLeave()) { focus.release(); return false; }
+        if (!kept && !mayActOnCompany()) { focus.release(); return false; }
         refreshing = true;
         disable(button, true);
         if (attempted === 'saved-draft') note.textContent = 'Reading saved company evidence…';
@@ -978,7 +1115,7 @@ export function mountFollowedCompanies(
       }
 
       const checkOfficial = listen('check-official', detailSignal, trigger => {
-        if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayLeave()) return;
+        if (!native.officialCompanyChecks || !admits() || openApplication?.busy() || !mayActOnCompany()) return;
         setSourceReadPending(true);
         retireExclusion();
         privateNote?.dispose();
@@ -1014,7 +1151,7 @@ export function mountFollowedCompanies(
           void reread(focusLease(trigger, detailSignal), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
-          if (!admits() || openApplication?.busy() || !mayLeave()) return;
+          if (!admits() || openApplication?.busy() || !mayActOnCompany()) return;
           setSourceReadPending(true);
           disable(trigger, true);
           disable(checkOfficial, true);
@@ -1086,7 +1223,7 @@ export function mountFollowedCompanies(
         const owner = note.closest<HTMLElement>('.company-pane')!;
         const visitHost = find('priority-visit');
         const opener = listen('open-priorities', detailSignal, trigger => {
-          if (priorityVisit || !admits() || sourceReadPending || openApplication?.busy() || !mayLeave()) return;
+          if (priorityVisit || !admits() || sourceReadPending || openApplication?.busy() || !mayActOnCompany()) return;
           const scroll = captureDocumentScroll(doc);
           const priorityCurrent = () => admits() && !visitHost.hidden && visitHost.isConnected;
           const api = priorities.create(value.evidence, priorityCurrent);
@@ -1241,7 +1378,7 @@ export function mountFollowedCompanies(
     void readDetail().then(value => {
       if (!active()) return;
       // The saved reason says the same, so nothing would be lost.
-      if (value && value.reason === typed) forgetTyped();
+      if (value && value.reason === kept) forgetTyped();
       if (value) showDetail(value);
       note.closest('.company-pane')?.removeAttribute('aria-busy');
       note.textContent = value ? `Saved details for ${identity}.` : 'The saved company evidence is unavailable.';
@@ -1262,9 +1399,13 @@ export function mountFollowedCompanies(
       kept.push({ id: 'company-closed-introduction', words: introduction,
         label: draft!.unsettled ? 'Your introduction' : 'Your introduction (not saved)' });
     }
-    if (follow) {
+    if (follow?.reason !== undefined) {
       kept.push({ id: 'company-closed-reason', words: follow.reason,
         label: follow.unsettled ? 'Your reason for following' : 'Your reason for following (not saved)' });
+    }
+    if (follow?.address !== undefined) {
+      kept.push({ id: 'company-closed-address', words: follow.address,
+        label: follow.unsettled ? 'The page address you typed' : 'The page address you typed (not saved)' });
     }
     const gone = 'Kareero can no longer show this company';
     let message = '';
@@ -1282,12 +1423,20 @@ export function mountFollowedCompanies(
         leaving += ' Your reason for following will be cleared too.';
       }
     } else if (follow) {
+      const both = follow.reason !== undefined && follow.address !== undefined;
+      const named = both ? 'Your reason for following and the page address you typed'
+        : follow.address !== undefined ? 'The page address you typed' : 'Your reason for following';
+      const copied = both ? 'your reason and the page address you typed now if you want to keep them'
+        : (follow.address !== undefined ? 'the page address you typed' : 'your reason')
+          + ' now if you want to keep it';
       message = follow.unsettled
-        ? gone + ' and could not confirm whether it was followed. Copy your reason now if you want to keep it. Then open this goal again. If the company was followed, Followed companies lists it.'
-        : gone + '. Your reason for following was not saved. Copy it now if you want to keep it. Then open this goal again.';
+        ? `${gone} and could not confirm whether it was followed. Copy ${copied}. Then open this goal again. If the company was followed, Followed companies lists it.`
+        : `${gone}. ${named} ${both ? 'were' : 'was'} not saved. Copy ${both ? 'them' : 'it'} now if you want to keep ${both ? 'them' : 'it'}. Then open this goal again.`;
+      const cleared = both ? 'your reason and the page address'
+        : follow.address !== undefined ? 'the page address you typed' : 'your reason';
       leaving = follow.unsettled
-        ? 'This clears your reason from this page. If the company was followed, it stays followed.'
-        : 'Your reason for following was not saved and will be cleared.';
+        ? `This clears ${cleared} from this page. If the company was followed, it stays followed.`
+        : `${named} ${both ? 'were' : 'was'} not saved and will be cleared.`;
     } else if (draft) {
       // Without words, only a preparation was refused.
       message = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.';
@@ -1338,7 +1487,9 @@ export function mountFollowedCompanies(
       holding = false;
       discard.hidden = true;
       for (const words of host.querySelectorAll('[data-company-closed-words]')) words.remove();
-      const cleared = kept.length > 1 ? 'Your words were' : follow ? 'Your reason was' : 'Your introduction was';
+      const cleared = kept.length > 1 ? 'Your words were'
+        : follow?.address !== undefined ? 'The page address you typed was'
+          : follow ? 'Your reason was' : 'Your introduction was';
       note.textContent = cleared + ' cleared. Open this goal again to continue.';
       note.focus();
     });

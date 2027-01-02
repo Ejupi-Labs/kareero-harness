@@ -136,6 +136,7 @@ CASES[COMPANY_DRAFT_FOLLOWS] = (
     "installed_company_follow_uses_the_admitted_original_owner_and_first_confirmation"
 )
 CHECKS[COMPANY_DRAFT_FOLLOWS] = "KAREERO_COMPANY_SHELF_CHECK draft original=1 peer=1"
+BESIDE_LEFT_FOLDER = "a_follow_refused_beside_a_left_folder_is_not_saved_and_offered_again"
 COMPANY_WRITES = (
     "explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it",
     "rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays",
@@ -155,6 +156,7 @@ COMPANY_WRITES = (
     "finish_completes_a_saved_first_follow_without_following_again",
     "finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing",
     "a_full_company_log_offers_no_further_set_up",
+    BESIDE_LEFT_FOLDER,
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -353,7 +355,8 @@ COMPANY_PANIC_SOURCES = {
         case for case, module in EMPLOYER_TRANSACTION_CASES.items() if module == "transaction_tests")),
     "src/saved_goal_entries/feature/company_records/employer_tests.rs": ("employer-choice", 512, (SELECTED_EMPLOYER,)),
     "src/saved_goal_entries/feature/company_records/tests.rs": ("company-website", 1024, (NAMED_PAGE,)),
-    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024, ("company-direct", OPENING_REVIEW)),
+    "src/saved_goal_entries/feature/company_follow/tests.rs": ("company-retry", 1024,
+                                                           ("company-direct", BESIDE_LEFT_FOLDER, OPENING_REVIEW)),
     "src/saved_goal_entries/feature/tests/employer_discovery.rs": ("employer-discovery", 1024, (ENROLLED_DISCOVERY,)),
     "src/saved_goal_entries/feature/tests/employer_discovery/deferred_application.rs": ("campaign-application", 1024, CAMPAIGN_CASES),
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
@@ -865,7 +868,7 @@ def check_output(case, output):
     if case in LOCAL_LETTER_CASES:
         require(not signals)
         check_local_letter_entry(case, lines, results[0])
-    elif case == "company-direct":
+    elif case in ("company-direct", BESIDE_LEFT_FOLDER):
         require(signals == [*FOLLOW_RETRY, CHECKS[case]])
     elif case == NAMED_PAGE:
         require(signals == [WEBSITE_HANDOFF, CHECKS[case]])
@@ -887,7 +890,7 @@ def check_output(case, output):
         require(lines.count(header) == 1
                 and lines.index(f"test {CASES[case]} ... ok") < lines.index(header)
                 < lines.index(CHECKS[case]) < lines.index(results[0]))
-        if case == "company-direct":
+        if case in ("company-direct", BESIDE_LEFT_FOLDER):
             require(lines.index(header) < lines.index(FOLLOW_RETRY[0])
                     < lines.index(FOLLOW_RETRY[1]) < lines.index(CHECKS[case]))
         if case == NAMED_PAGE:
@@ -1462,7 +1465,7 @@ def prove_part_cases(home, binary, part):
             # admission of the original owned, empty home.
             readmit_home()
         else:
-            if case == "company-direct":
+            if case in ("company-direct", BESIDE_LEFT_FOLDER):
                 for signal in FOLLOW_RETRY:
                     print(signal, flush=True)
             if case == NAMED_PAGE:

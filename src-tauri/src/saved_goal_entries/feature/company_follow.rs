@@ -115,6 +115,7 @@ fn allows_retry_lifecycle(reviewed: &ShelfAttestation, current: &ShelfAttestatio
                 namespace,
                 migration_operation,
                 migration_intent,
+                ..
             },
             ShelfAttestation::Ready(ready),
         ) => {

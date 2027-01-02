@@ -571,6 +571,8 @@ pub(crate) enum ShelfAttestation {
         namespace: Uuid,
         migration_operation: Uuid,
         migration_intent: [u8; 32],
+        /// The attempts which set up abandoned. Their folders may stay.
+        abandoned: Vec<Uuid>,
     },
     Ready(Box<ReadyShelf>),
 }
@@ -648,7 +650,10 @@ impl CompanyContext<'_> {
                 if lifecycle.registry_row(rows, true)? != CompanyRow::NeverUsed {
                     return Ok(ShelfAttestation::Unavailable);
                 }
+                let mut abandoned = lifecycle.namespaces();
+                abandoned.pop();
                 Ok(ShelfAttestation::NeverUsed {
+                    abandoned,
                     namespace: Uuid::from_bytes(last.namespace.0),
                     migration_operation: Uuid::from_bytes(last.migration_operation.0),
                     migration_intent: last.migration_intent.0,

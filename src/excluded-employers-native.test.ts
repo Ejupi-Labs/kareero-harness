@@ -566,7 +566,8 @@ it('asks for one stopped save action through the note command and passes on the 
     .mockResolvedValueOnce({ status: 'ready', editor, text: null })
     .mockResolvedValueOnce({ status: 'finish-save' })
     .mockResolvedValueOnce({ status: 'recorded', editor })
-    .mockRejectedValueOnce('unavailable');
+    .mockRejectedValueOnce('unavailable')
+    .mockRejectedValueOnce('busy');
   const port = createCompanyNotePort(call, work => work(companyEntry), document, vi.fn());
   const view = new AbortController().signal;
   const target = { kind: 'company', evidence } as const;
@@ -575,6 +576,8 @@ it('asks for one stopped save action through the note command and passes on the 
   expect(await port.recover('finish', target, view)).toEqual({ status: 'finish-save' });
   expect(await port.recover('set-up', target, view)).toEqual({ status: 'not-confirmed' });
   expect(await port.recover('set-up', target, view)).toEqual({ status: 'not-confirmed' });
-  expect(call.mock.calls).toEqual(['open-company', 'set-up', 'finish-save', 'set-up', 'set-up'].map(action =>
+  // A command which was never started is not one without an answer.
+  expect(await port.recover('finish', target, view)).toEqual({ status: 'busy' });
+  expect(call.mock.calls).toEqual(['open-company', 'set-up', 'finish-save', 'set-up', 'set-up', 'finish-save'].map(action =>
     ['visit_company_note', { input: { entry: companyEntry, action, evidence } }]));
 });

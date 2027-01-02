@@ -36,7 +36,8 @@ pub(crate) fn with_discovery_companies<T>(
             let held_current =
                 || owner_current().is_ok() && continuity.current() && names.current();
             let current = || {
-                no_apparent_company_namespace(root.directory).is_ok_and(|unused| unused)
+                only_abandoned_company_namespaces(root.directory, &root.attestation)
+                    .is_ok_and(|unused| unused)
                     && held_current()
             };
             if !current() {
@@ -46,6 +47,7 @@ pub(crate) fn with_discovery_companies<T>(
                 namespace,
                 migration_operation,
                 migration_intent,
+                ..
             } = &root.attestation
             {
                 stamp.update(b"never used");
