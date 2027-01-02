@@ -139,10 +139,22 @@ SQLite then takes its writer lock and rolls a synced journal back itself. A jour
 
 A catalogue upgrade that runs inside a save is rolled back the same way, to the earlier catalogue and its rows.
 
-[Finish a stopped first save](../finish-a-stopped-first-save/spec.md) keeps this step in a shared crate and also requires a rule for a first save: an unfinished one reads as an empty list, the next save or two-column save fills it, the start of each process ends leftovers, and these stores save with `fullfsync`. Only the shared step is built for these four stores. The rest is not built yet: see [tasks](../finish-a-stopped-first-save/tasks.md).
+### After a stopped first save
 
-Passive readers that promise never to write do not end a stopped save. They refuse until an ordinary opening of that store has ended it. An unfinished first save is the exception: once [that rule](../finish-a-stopped-first-save/spec.md#one-shared-rule) is built, a reader answers it as nothing saved and writes nothing. A store that was still being created stays empty after the roll back, and the next save creates it.
+These four stores follow the rule of [Finish a stopped first save](../finish-a-stopped-first-save/spec.md#one-shared-rule), which the crate `ordinary-store` applies. An unfinished first save is an empty file, with or without its journal, or a file which a first save had begun to fill.
+
+- **Reading.** An opening which does not create the store answers an unfinished first save as it answers a store which does not exist. It writes nothing and waits for nothing, also while another process is still filling the file. The lists of saved documents, history drafts, document packets and reviewed materials are empty, without an error, and the document store says that it is absent. A leftover of a later save is ended on every opening, as above.
+- **Saving.** A store which does not exist is built under a temporary name in the same folder and renamed to its own name without replacing. An unfinished one is ended first and filled in place. The next import, letter file, review or two-column save then works with one attempt.
+- **A two-column save** creates or fills only the store which its own call saves. If another process finished a store after the claim, the save refuses, leaves that store unchanged and imports nothing.
+- **Passive readers** refuse an unfinished first save as they refuse a store which does not exist.
+- **Records of earlier versions.** An earlier Kareero could record the empty file as an existing document store. A two-column claim which did so was never carried out: once the empty file reads as absent, it says that the save is pending, and Kareero does not import it by itself. A letter file claim which did so stays unavailable, as before, until another import has filled that same file.
+
+Every writing connection of the four stores sets `synchronous=EXTRA` and `fullfsync=ON`.
+
+An empty file which is a link, has two names, belongs to another user or can be read or written by others (modes are not checked on Windows) stays refused and unchanged.
 
 ### Verification
 
-For each of the four stores, a test saves a record, then kills a second process inside a later save: once at the first sync of the journal and once at the sync of the store, after its pages were written. The first process then lists, reads and saves through the public functions. While the second process is still alive, a read is refused and both files are unchanged. Further tests cover the journal of a later copy of a store, unknown journal content, another application id, linked and non-private files, sidecar files and a stop during the first save.
+For each of the four stores, a test saves a record, then kills a second process inside a later save: once at the first sync of the journal and once at the sync of the store, after its pages were written. The first process then lists, reads and saves through the public functions. While the second process is still alive, a read is refused and both files are unchanged. Further tests cover the journal of a later copy of a store, unknown journal content, another application id, linked and non-private files and sidecar files.
+
+For a first save, a second process is killed in each of the four stores at every stop: the file created, the journal not synced, the journal synced with no page written, the pages written, before and after publication. The first four are made on an empty file which was already there, as an earlier version leaves it. The first process then reads an empty list without changing a byte, saves and reads back. Further tests make a two-column save and claim a document store on an unfinished first save, create another store between the claim and the creation, and place an empty file with two names. No test of this part was run on macOS.
