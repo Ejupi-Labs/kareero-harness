@@ -3,6 +3,7 @@
 use super::material_claim::MaterialClaim;
 use super::{
     companion_delivery::{ReviewedDocument, role_name},
+    delivery_reports::{self, Answer, Route, Saved},
     employer_exclusions::{self, Contact},
     history,
     store::Store,
@@ -281,7 +282,16 @@ pub(crate) fn reserve_placement(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                history::check_application(root, tx, packet.source(), Contact::FORM)?;
+                // Reserved before any data leaves: nothing else applies for
+                // this job until the person stops the form.
+                history::claim_application(
+                    root,
+                    tx,
+                    packet.source(),
+                    &request.attempt_id.to_string(),
+                    history::SubmissionChannel::Portal,
+                    Contact::FORM,
+                )?;
                 let receipt = Receipt {
                     attempt_id: request.attempt_id,
                     review_digest: request.review_digest.clone(),
@@ -368,23 +378,63 @@ pub(crate) fn approve(
     Ok(read_record(change.session, request.attempt_id))
 }
 
-pub(crate) fn stop(root: &Path, goal: &str, request: &RequestBinding) -> Result<Status> {
+/// Stop a filled form, with the person's answer whether they submitted it in the
+/// browser themselves. It needs no browser session. A submission which Kareero
+/// claimed is never stopped.
+pub(crate) fn stop(
+    root: &Path,
+    goal: &str,
+    request: &RequestBinding,
+    answer: Answer,
+) -> Result<Status> {
     let request_id = request.request_id.to_string();
+    let attempt = request.attempt_id.to_string();
+    // A form which may have been sent keeps its job reserved, also when an
+    // earlier version filled it without a reservation. Only that one needs the
+    // saved documents, so a failure to read them is not yet a refusal.
+    let source = match status(root, goal, request.attempt_id)?.receipt {
+        Some(row) if answer != Answer::NotSubmitted => {
+            campaign_document_packet::check(root, &row.binding.packet)
+                .ok()
+                .flatten()
+                .map(|saved| saved.source().clone())
+        }
+        _ => None,
+    };
     let change = Store::new(root).apply(
         request.request(goal, &request_id),
         "stop_companion_application",
-        request,
-        |_, session| {
+        &(request, answer),
+        |tx, session| {
             let item = lookup(session, request.attempt_id)?;
             if item.review_digest != request.review_digest {
                 return Err(AgentError::new("mandate_unavailable"));
             }
-            item.state = match item.state {
+            super::store::ensure_history(tx)?;
+            let stopped = match item.state {
                 State::PlacementUncertain => State::PlacementStopped,
                 State::Placed | State::Approved => State::Stopped,
+                // Only a person's own report can be corrected. A claimed
+                // submission has none.
+                State::Uncertain
+                    if matches!(
+                        delivery_reports::read(tx, goal, &attempt)?,
+                        Saved::Answered(Route::FilledForm, _)
+                    ) =>
+                {
+                    State::Stopped
+                }
                 _ => return Err(AgentError::new("mandate_unavailable")),
             };
-            Ok(())
+            let job = if answer == Answer::NotSubmitted {
+                history::release_form(tx, &attempt)?;
+                item.state = stopped;
+                None
+            } else {
+                item.state = State::Uncertain;
+                Some(history::reserve_form(tx, source.as_ref(), &attempt)?)
+            };
+            delivery_reports::add(tx, goal, &attempt, Route::FilledForm, answer, job)
         },
     )?;
     Ok(read_record(change.session, request.attempt_id))
@@ -428,14 +478,7 @@ pub(crate) fn claim(
                 }
                 let (packet, members) = current.materials(root)?;
                 *materials = MaterialClaim::from_files(root, &members)?;
-                history::claim_application(
-                    root,
-                    tx,
-                    packet.source(),
-                    &attempt_id,
-                    history::SubmissionChannel::Portal,
-                    Contact::FORM,
-                )?;
+                history::claim_filled_form(root, tx, packet.source(), &attempt_id)?;
                 item.state = State::Uncertain;
                 Ok(item.clone())
             },
@@ -491,6 +534,19 @@ pub(crate) fn confirm(root: &Path, goal: &str, evidence: ConfirmedEvidence) -> R
 
 pub(crate) fn status(root: &Path, goal: &str, attempt: Uuid) -> Result<Status> {
     Ok(read_record(Store::new(root).read(goal)?, attempt))
+}
+
+/// What the person answered about a stopped form. A report which cannot be read
+/// is not the same as none.
+pub(super) fn report(root: &Path, goal: &str, attempt: Uuid) -> Saved {
+    Store::new(root)
+        .read_any_history(|db| {
+            if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+                return Ok(Saved::None);
+            }
+            delivery_reports::read(db, goal, &attempt.to_string())
+        })
+        .map_or(Saved::Unreadable, |saved| saved.unwrap_or(Saved::None))
 }
 
 pub(super) fn packet_status(

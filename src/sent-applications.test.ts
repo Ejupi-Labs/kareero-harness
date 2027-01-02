@@ -112,6 +112,19 @@ describe('sent applications under Today, Applications', () => {
     expect(document.activeElement?.textContent).toBe('Applications');
   });
 
+  it.each([
+    ['submitted', 'Filled-in browser form. You reported that you submitted it yourself.'],
+    ['not_sure', 'Filled-in browser form. You reported that you are not sure whether you submitted it.'],
+    ['unreadable', 'Filled-in browser form. Kareero cannot read what you answered about it.'],
+  ])('says what the person reported about a filled form, not that Kareero submitted it: %s', async (reported, words) => {
+    const page = view(() => ({ applications: [{ ...rows.applications[2], reported } as SentApplications['applications'][number]], unreadableGoals: [] }));
+    await page.open();
+    expect([...page.root.querySelectorAll('.application-list li p')].map(node => node.textContent))
+      .toEqual(['Pastry cook · Synthetic bakery goal', words + ' Not confirmed as sent.']);
+    expect(page.main()).not.toContain('Submitted with a browser form');
+    expect(page.named('Open that browser form')).toBeDefined();
+  });
+
   it('says that none are recorded only of what was read', async () => {
     const page = view(() => ({ applications: [], unreadableGoals: [] }));
     await page.open();

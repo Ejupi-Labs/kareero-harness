@@ -192,6 +192,8 @@ tests/application-delivery/test_installed_mail_observer.py::memfd_create
 tests/browser-pairing/test_distribution_pairing.py::The installed manager targets Linux.
 tests/browser-pairing/test_firefox_registration.py::Linux desktop registration
 tests/browser-pairing/test_private_folders.py::Linux desktop registration
+tests/browser-pairing/test_receiver_renewal.py::Linux desktop registration
+tests/desktop-distribution/test_applicant_assessment_check.py::The comparison runs on the hosted Linux computer.
 tests/desktop-distribution/test_installed_applicant_window.py::the installed owner uses Linux adoption
 tests/desktop-distribution/test_installed_campaign_cv_records.py::The installed observer uses native Linux witnesses.
 tests/desktop-distribution/test_installed_campaign_cv_visit.py::The installed journey uses a disposable Linux service.
@@ -204,6 +206,7 @@ tests/desktop-distribution/test_installed_workspace_records.py::The installed ch
 tests/desktop-distribution/test_installed_workspace_visit.py::/bin/bash
 tests/desktop-distribution/test_installed_workspace_visit.py::Requires {name}
 tests/desktop-distribution/test_linux_desktop_runtime.py::Native ELF control requires a Linux build environment
+tools/test_install_packages.py::The script installs Linux packages.
 
 # Need pypdf, which no hosted job installs. Run by hand where it is installed, with
 # python3 -B -m unittest discover -s src-tauri/crates/pdf-document/tests -p 'test_*.py'.

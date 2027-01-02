@@ -35,6 +35,7 @@ function setup(
   enrollment: Parameters<typeof createCareerProfile>[0]["applicantEnrollment"] = null,
   returning: Parameters<typeof createCareerProfile>[0]["applicantReturn"] = null,
   deadlineMs = 10,
+  writingPreferences?: () => (() => void) | undefined,
 ) {
   let records:Fact[]=[]; let cursor=0;
   const list=vi.fn<ProfileAdapter['list']>(async()=>({ok:true,value:[...records]}));
@@ -46,7 +47,7 @@ function setup(
   });
   const check=vi.fn<ProfileAdapter['check']>().mockResolvedValue({outcome:'no_receipt',baseMatches:true,currentFact:null});
   const announce=vi.fn<(message:string)=>void>();
-  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs,onBack:vi.fn(),announce}); instance.mount(root);
+  const adapter={list,get,confirm,check}; instance=createCareerProfile({adapter,reviewApplicant,applicantEnrollment:enrollment,applicantReturn:returning,makeId:()=>ids[cursor++],deadlineMs,onBack:vi.fn(),announce,writingPreferences}); instance.mount(root);
   return {adapter,list,get,confirm,check,announce,records:()=>records};
 }
 beforeEach(()=>{root=document.createElement('main');document.body.append(root);invoke.mockReset().mockResolvedValue('dispatched');isTauri.mockReset().mockReturnValue(false);});
@@ -330,11 +331,104 @@ describe('career profile',()=>{
     expect(document.activeElement).toBe(status);
     expect(status?.textContent).toBe('Applicant confirmed for this workspace.' + (
       writingPrepared === true ? ' You can now set writing preferences in Settings.'
-        : writingPrepared === false ? ' Writing preferences are unavailable. You can continue without them.' : ''
+        : writingPrepared === false ? ' Writing preferences are unavailable. You can continue without them.'
+          : ' Kareero has not confirmed that writing preferences are set up. Writing preferences shows whether they are, and can set them up.'
     ));
     expect(status?.getAttribute('aria-describedby')).toBe('applicant-proposal-name applicant-proposal-workspace');
     expect(root.querySelector('#applicant-writing-disclosure')).toBeNull();
     expect(root.querySelector('[data-profile-action="confirm-applicant"]')).toBeNull();
+  });
+
+  it.each([
+    ['watch_limit', 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was set up. Close some programs, then confirm again.'],
+    ['busy', 'Kareero is busy with another operation. Nothing was set up. You can confirm again.'],
+    ['unverified', 'Kareero could not verify this workspace, so nothing was set up. You can confirm again, or continue without applicant setup.'],
+  ] as const)('offers the same confirmation again after a refusal which stored nothing: %s', async (cause, sentence) => {
+    const confirm = vi.fn()
+      .mockResolvedValueOnce({ status: 'not_set_up', reviewId: ids[2], cause })
+      .mockResolvedValue({ status: 'confirmed', reviewId: ids[2], presentation: proposedApplicant, restartVerified: true, writingPrepared: true });
+    setup(async () => proposedApplicant, { preparesWriting: true, firstUse: async () => ({ status: 'ready' }), confirm, check: vi.fn() });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    action('confirm-applicant').focus(); action('confirm-applicant').click(); await flush();
+    const status = root.querySelector('[data-focus="applicant-enrollment-status"]');
+    expect(status?.textContent).toBe(sentence);
+    expect(document.activeElement).toBe(status);
+    expect(root.querySelector('#applicant-proposal-name bdi')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.querySelector('#applicant-writing-disclosure')).not.toBeNull();
+    expect(action('edit-applicant-name')).toBeTruthy();
+    action('confirm-applicant').click(); await flush();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(root.textContent).toContain('Applicant confirmed for this workspace.');
+    expect(root.textContent).not.toContain('Nothing was set up');
+  });
+
+  it('offers the review again when Check finds nothing stored for a setup which this page no longer holds', async () => {
+    setup(vi.fn(), {
+      preparesWriting: true, firstUse: async () => ({ status: 'original', reviewId: ids[2] }), confirm: vi.fn(),
+      check: async () => ({ status: 'not_set_up', reviewId: ids[2], cause: 'busy' }),
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    action('check-applicant').focus(); action('check-applicant').click(); await flush();
+    const status = root.querySelector('[data-focus="applicant-setup-status"]');
+    expect(status?.textContent).toBe('Kareero is busy with another operation. Nothing was set up. You can review the name again.');
+    expect(document.activeElement).toBe(status);
+    expect(root.querySelector('#applicant-display-name')).not.toBeNull();
+    expect(root.textContent).not.toContain('Check applicant setup');
+  });
+
+  it('gives Check another answer after an unanswered confirmation, and keeps the reviewed name until then', async () => {
+    const check = vi.fn()
+      .mockResolvedValueOnce({ status: 'pending', reviewId: ids[2] })
+      .mockResolvedValue({ status: 'not_set_up', reviewId: ids[2], cause: 'unverified' });
+    setup(async () => proposedApplicant, {
+      preparesWriting: true, firstUse: async () => ({ status: 'ready' }), confirm: async () => ({ status: 'unknown' }), check,
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    action('confirm-applicant').click(); await flush();
+    expect(root.textContent).toContain('Applicant setup could not yet be confirmed. Check the original request.');
+    expect(root.textContent).not.toContain('Nothing was set up');
+    action('check-applicant').click(); await flush();
+    action('check-applicant').click(); await flush();
+    expect(root.querySelector('#applicant-proposal-name bdi')?.textContent).toBe(proposedApplicant.displayName);
+    expect(root.textContent).toContain('so nothing was set up. You can confirm again');
+    expect(action('confirm-applicant')).toBeTruthy();
+  });
+
+  it('says that an unfinished setup is not started again and offers no further check', async () => {
+    setup(vi.fn(), {
+      firstUse: async () => ({ status: 'original', reviewId: ids[2] }), confirm: vi.fn(),
+      check: async () => ({ status: 'unfinished', reviewId: ids[2] }),
+    });
+    await flush();
+    action('applicant-setup').click(); await flush();
+    action('check-applicant').focus(); action('check-applicant').click(); await flush();
+    const status = root.querySelector('[data-focus="applicant-enrollment-status"]');
+    expect(status?.textContent).toBe('Kareero started to set up this applicant and cannot confirm the result. It will not start the setup again. You can continue without applicant setup.');
+    expect(document.activeElement).toBe(status);
+    expect(root.querySelector('[data-profile-action="check-applicant"]')).toBeNull();
+    expect(root.querySelector('[data-profile-action="confirm-applicant"]')).toBeNull();
+    expect(action('leave-applicant-setup').textContent).toBe('Continue without applicant setup');
+  });
+
+  it('names the writing preferences when a confirmation is confirmed without restart verification', async () => {
+    setup(async () => proposedApplicant, {
+      preparesWriting: true, firstUse: async () => ({ status: 'ready' }),
+      confirm: async () => ({ status: 'confirmed', reviewId: ids[2], presentation: proposedApplicant, restartVerified: false }), check: vi.fn(),
+    }, null, 10, () => () => {});
+    await flush();
+    action('applicant-setup').click(); await flush();
+    nameApplicant(); action('review-separate-applicant').click(); await flush();
+    action('confirm-applicant').focus(); action('confirm-applicant').click(); await flush();
+    const status = root.querySelector('[data-focus="applicant-enrollment-status"]');
+    expect(status?.textContent).toBe('Applicant confirmed for this workspace. Restart verification is unavailable.'
+      + ' Kareero has not confirmed that writing preferences are set up. Writing preferences shows whether they are, and can set them up.');
+    expect(document.activeElement).toBe(status);
+    expect(action('open-writing')).toBeTruthy();
   });
 
   it('keeps a passive writing storage check about enrollment only', async () => {
@@ -348,7 +442,10 @@ describe('career profile',()=>{
     await flush();
     action('applicant-setup').click(); await flush();
     action('check-applicant').click(); await flush();
-    expect(root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent).toBe('Applicant confirmed for this workspace.');
+    // Check prepares nothing, so the page says so and offers no button where it has no way there.
+    expect(root.querySelector('[data-focus="applicant-enrollment-status"]')?.textContent).toBe('Applicant confirmed for this workspace.'
+      + ' Kareero has not confirmed that writing preferences are set up. Writing preferences shows whether they are, and can set them up.');
+    expect(root.querySelector('[data-profile-action="open-writing"]')).toBeNull();
     expect(root.querySelector('#applicant-writing-disclosure')).toBeNull();
     expect(confirm).not.toHaveBeenCalled();
   });

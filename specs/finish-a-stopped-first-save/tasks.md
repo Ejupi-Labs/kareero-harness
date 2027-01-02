@@ -11,8 +11,8 @@ Each task names the specification it is built from. A task is ticked when its ac
 - [ ] T005 Let the document list, letter files and two-column saves work after a stopped first save, for the four document stores. (FR-04, FR-05, FR-08)
 - [ ] T006 End interrupted saves of every ordinary store at start-up, from one table. (FR-09 to FR-13)
 - [ ] T007 Open Panta after a stopped first use. ([Panta first use](contracts/panta-first-use.md))
-- [ ] T008 Follow-up and portal passwords after a stopped first save, with the full setting. New password files are published at format 2 in one step, and a format 1 file still upgrades. (FR-03 to FR-07, FR-14)
-- [ ] T009 Browser inbox after a stopped first save, with the full setting. The browser is told "saved" only after the commit. (FR-03 to FR-05, FR-14)
+- [x] T008 Follow-up and portal passwords after a stopped first save, with the full setting. The desktop and `kareero-cli` end a stopped save of either when they start. New password files are published at format 2 in one step, and a format 1 file still upgrades. (FR-03 to FR-07, FR-14, and FR-09 for these two stores)
+- [x] T009 Browser inbox after a stopped first save, with the full setting. The browser is told "saved" only after the commit. The desktop and `kareero-cli` end a stopped save of it when they start. (FR-03 to FR-05, FR-14, and FR-09 for this store)
 
 ## Protected stores
 
@@ -26,11 +26,11 @@ Each task names the specification it is built from. A task is ticked when its ac
 
 ## File watches and photos
 
-- [ ] T017 Share one company review between the private note and the open application. ([notes](../exclude-employer/contracts/keep-a-private-experience.md#share-one-review-with-the-open-application))
-- [ ] T018 Say "not saved" when nothing was written, and name a shortage of file watches. ([open application](../prepare-an-open-application/contracts/local-draft.md#say-when-nothing-was-written))
+- [x] T017 Share one company review between the private note and the open application. ([notes](../exclude-employer/contracts/keep-a-private-experience.md#share-one-review-with-the-open-application))
+- [x] T018 Say "not saved" when nothing was written, and name a shortage of file watches. ([open application](../prepare-an-open-application/contracts/local-draft.md#a-refused-save-and-a-shortage-of-file-watches))
 - [ ] T019 Keep the page open after a shortage of file watches. ([open application](../prepare-an-open-application/contracts/local-draft.md#keep-the-page-open-after-a-shortage))
-- [ ] T020 Delete a replaced photo in the same save. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#delete-a-replaced-or-removed-photo))
-- [ ] T021 Delete a removed photo when the person leaves the comparison, and clear earlier leftovers. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#delete-a-replaced-or-removed-photo))
+- [x] T020 Delete a replaced photo in the same save. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#with-each-photo-change))
+- [x] T021 Delete a removed photo when the person leaves the comparison, and clear earlier leftovers. ([photo](../compose-graphical-cv-variant/contracts/retained-cv-photo.md#when-the-person-leaves-the-page))
 
 ## Power cuts
 

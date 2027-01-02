@@ -452,24 +452,33 @@ fn the_page_and_the_native_read_agree_on_the_names() {
     extra["address"] = serde_json::json!("https://jobs.example.com/other");
     assert!(serde_json::from_value::<SavedPacket>(extra).is_err());
 
-    let form = Listed::FormPage {
-        sent: Sent {
-            goal_id: FIRST.into(),
-            goal_title: None,
-            confirmed: false,
-        },
-        packet: crate::campaign_document_packet::Operation {
-            packet_version_id: uuid::Uuid::nil(),
-            review_digest: "0".repeat(64),
-        },
+    // The page's tests read the same file, so a renamed field fails one side.
+    let shared: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../src/filled-form-entry.fixture.json"
+    ))
+    .unwrap();
+    let form = |filled_only| {
+        serde_json::to_value(Listed::FormPage {
+            sent: Sent {
+                goal_id: shared["goalId"].as_str().unwrap().into(),
+                goal_title: None,
+                confirmed: false,
+            },
+            packet: crate::campaign_document_packet::Operation {
+                packet_version_id: shared["packet"]["packetVersionId"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                review_digest: "0".repeat(64),
+            },
+            filled_only,
+        })
+        .unwrap()
     };
-    assert!(
-        serde_json::to_value(form).unwrap()
-            == serde_json::json!({
-                "listed":"form_page","goalId":FIRST,"goalTitle":null,"confirmed":false,
-                "packet":{"packetVersionId":uuid::Uuid::nil(),"reviewDigest":"0".repeat(64)},
-            })
-    );
+    assert!(form(true) == shared);
+    // A form which was submitted is sent without the field.
+    assert!(form(false).get("filledOnly").is_none());
 }
 
 /// The list under Today, Applications. Reading leaves every saved file as it was.

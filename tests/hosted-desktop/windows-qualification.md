@@ -1,6 +1,6 @@
 # Hosted Windows ARM64 qualification
 
-The manual operations are in [Hosted desktop verification](../../.github/workflows/hosted-desktop.yml). The regular pull-request jobs continue to test the historical baseline and the current source. Manual jobs require the official repository and a GitHub-hosted runner. Use reviewed public commits, synthetic inputs and unexpired artifacts.
+The manual operations are in [Hosted desktop verification](../../.github/workflows/hosted-desktop.yml). The regular pull-request jobs test the current source. The historical baseline job says nothing about the change under review, and runs only by hand and for a pull request which [changes the files it is made of](../../specs/run-checks-which-see-the-change/spec.md). Manual jobs require the official repository and a GitHub-hosted runner. Use reviewed public commits, synthetic inputs and unexpired artifacts.
 
 ## Package and archive replays
 

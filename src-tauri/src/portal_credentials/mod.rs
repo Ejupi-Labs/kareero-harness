@@ -11,6 +11,7 @@ pub(crate) use commands::*;
 use inventory::InventoryRequest;
 use provider_connections::{Failure as DeviceFailure, vault::DeviceKeychain};
 use std::path::PathBuf;
+pub(crate) use store::end_stopped_save;
 use store::{Entry, Store};
 use types::*;
 pub use types::{

@@ -288,6 +288,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     chosenPage: () => profileGoalReturn?.page,
     onChosenPage: () => { void reopenChosenPage(); },
     onImportCv: openCvImport,
+    writingPreferences: writingPreferencesFromProfile,
     contactDetails: savingContactDetails,
     ...(writingInvoke ? {
       reviewApplicant: createApplicantReview(writingInvoke, undefined, 'profile_and_writing'),
@@ -1953,6 +1954,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       held.node = applicantProfileNotice(doc, problem, openApplicantSetup);
       content.append(held.node);
     });
+  }
+
+  /** Above an unfinished letter preparation there is no way there which keeps it. */
+  function writingPreferencesFromProfile() {
+    if (!writingPreferences) return undefined;
+    if (!writingProfileReturn) return () => openSettings('writing-preferences');
+    if (writingProfileReturn.destination !== 'writing-settings') return undefined;
+    return () => {
+      returnFromCareerProfile();
+      if (route.kind === 'settings') { route = { ...route, kind: 'writing-preferences' }; render(); }
+    };
   }
 
   function returnFromCareerProfile() {

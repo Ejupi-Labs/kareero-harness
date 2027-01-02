@@ -509,6 +509,9 @@ fn connect_bound(
     }
     if writable {
         db.pragma_update(None, "synchronous", "EXTRA")?;
+        if leaf == crate::campaign_materials::FILE {
+            overwrite_deleted_data(&db)?;
+        }
     } else {
         db.pragma_update(None, "query_only", "ON")?;
     }
@@ -519,6 +522,18 @@ fn connect_bound(
         leaf,
         _lock: guard,
     })
+}
+
+/// A deleted photo must not stay readable in the free pages of the store.
+fn overwrite_deleted_data(db: &Connection) -> Result<(), VacancyError> {
+    db.pragma_update(None, "secure_delete", "ON")?;
+    let set: i64 = db.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
+    // SQLite ignores a setting which it cannot make.
+    if set == 1 {
+        Ok(())
+    } else {
+        Err(VacancyError::store())
+    }
 }
 
 #[cfg(all(test, unix))]

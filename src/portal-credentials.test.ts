@@ -112,6 +112,29 @@ describe('portal password Settings', () => {
     expect(host.textContent).toContain('Custom choices');
   });
 
+  it('says to open Kareero again only when the list cannot be read twice in a row', async () => {
+    const restart = 'If it still cannot be read, close Kareero and open it again.';
+    let readable = false;
+    const { host } = screen({ list: vi.fn(async () => {
+      if (!readable) throw 'unavailable';
+      return { entries: [], nativeEntry: true, localPreparation: true, terminalEntry: false, nextCursor: null };
+    }) });
+    await wait();
+    expect(host.textContent).toContain('The local portal password manager is unavailable.');
+    expect(host.textContent).not.toContain(restart);
+    click(host, 'refresh');
+    await wait();
+    expect(host.textContent).toContain(restart);
+    readable = true;
+    click(host, 'refresh');
+    await wait();
+    expect(host.textContent).not.toContain(restart);
+    readable = false;
+    click(host, 'refresh');
+    await wait();
+    expect(host.textContent).not.toContain(restart);
+  });
+
   it('ignores a stale native response after unmount', async () => {
     let settle!: (result: PortalCredential) => void;
     const { host, page } = screen({ replace: () => new Promise(resolve => { settle = resolve; }) });
