@@ -224,6 +224,62 @@ fn unobserved_status_cannot_certify_noncommit_and_an_expired_record_cannot_retry
     assert!(uncommitted.retry_exchange_id.is_none());
 }
 #[test]
+fn a_retry_refused_for_its_age_writes_nothing_and_leaves_the_inbox_usable() {
+    // A record made 25 hours ago, and one dated an hour after the present time.
+    for age in [25 * 3600, -3600] {
+        let dir = tempdir().unwrap();
+        let inbox = Inbox::new(dir.path());
+        let first = id();
+        let goal = id();
+        let op = id();
+        let committed = run(&inbox, &submit(&first, &id(), listing()));
+        assert_eq!(
+            run(&inbox, &submit(&op, &id(), listing())).outcome,
+            Outcome::IdenticalAlreadyWaiting
+        );
+        let receipt = committed.commit_receipt_id.unwrap();
+        inbox.assign(&receipt, &first, DIGEST, &goal).unwrap();
+        let grant = run(&inbox, &status(&op, DIGEST)).retry_exchange_id.unwrap();
+        let db = Connection::open(dir.path().join("browser-listings.sqlite3")).unwrap();
+        let first_seen = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            - age;
+        db.execute(
+            "UPDATE operations SET first_seen=?1 WHERE operation=?2",
+            rusqlite::params![first_seen, op],
+        )
+        .unwrap();
+        let recorded = || -> (String, String, i64) {
+            db.query_row(
+                "SELECT o.retry_exchange,e.kind,(SELECT count(*) FROM exchanges)
+                 FROM operations o JOIN exchanges e ON e.exchange=o.retry_exchange
+                 WHERE o.operation=?1",
+                [&op],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        };
+        let before = recorded();
+        assert_eq!((&before.0, before.1.as_str()), (&grant, "GRANT"));
+        assert_eq!(
+            run(&inbox, &submit(&op, &grant, listing())).outcome,
+            Outcome::Unavailable
+        );
+        assert_eq!(recorded(), before);
+        assert!(inbox.pending().unwrap().is_none());
+        assert_eq!(inbox.for_goal(&goal).unwrap().len(), 1);
+        inbox.assign(&receipt, &first, DIGEST, &goal).unwrap();
+        let next = id();
+        assert_eq!(
+            run(&inbox, &submit(&next, &id(), listing())).outcome,
+            Outcome::Committed
+        );
+        assert!(inbox.pending().unwrap().is_some());
+    }
+}
+#[test]
 fn retry_grant_fences_delayed_submits_rotates_and_cannot_cross_operation_or_origin() {
     let dir = tempdir().unwrap();
     let inbox = Inbox::new(dir.path());

@@ -389,6 +389,12 @@ impl Inbox {
             .as_ref()
             .map(|o| now.unix_timestamp().saturating_sub(o.first_seen));
         let expired = age.is_some_and(|seconds| !(0..86400).contains(&seconds));
+        // A SUBMIT refused for its age writes nothing. Returning rolls the
+        // exchange back, so the retry grant is not left pointing at a used one,
+        // which the next check of the whole inbox would refuse.
+        if expired && !matched && request.payload.is_some() {
+            return Ok(request.reply(Outcome::Unavailable));
+        }
         // A later status may recover an exact commit whose observation is still linked.
         let linked_status = if request.payload.is_none()
             && !matched
