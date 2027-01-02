@@ -252,39 +252,42 @@ jobs:
 
 
           class Input:
+              # The shell's own virtual input devices, the same kind which its on-screen keyboard uses.
               def __init__(self):
-                  self.path = bus_call("org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop",
-                                       "org.gnome.Mutter.RemoteDesktop", "CreateSession")[0]
-                  self.send("Start")
-
-              def send(self, method, signature=None, *values):
-                  bus_call("org.gnome.Mutter.RemoteDesktop", self.path, "org.gnome.Mutter.RemoteDesktop.Session", method,
-                           GLib.Variant(signature, values) if signature else None)
+                  shell("""(() => {
+                      const C = imports.gi.Clutter, seat = C.get_default_backend().get_default_seat();
+                      global._trialPointer = seat.create_virtual_device(C.InputDeviceType.POINTER_DEVICE);
+                      global._trialKeys = seat.create_virtual_device(C.InputDeviceType.KEYBOARD_DEVICE);
+                      return true;
+                  })()""")
 
               def move(self, x, y):
-                  for _ in range(3):
-                      px, py = shell("global.get_pointer().slice(0, 2)")
-                      if abs(px - x) < 2 and abs(py - y) < 2:
-                          return
-                      self.send("NotifyPointerMotionRelative", "(dd)", float(x - px), float(y - py))
-                      time.sleep(0.15)
-                  say("the pointer is at", shell("global.get_pointer().slice(0, 2)"), "instead of", (int(x), int(y)))
+                  shell(f"global._trialPointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), {float(x)}, {float(y)})")
+                  time.sleep(0.15)
+                  px, py = shell("global.get_pointer().slice(0, 2)")
+                  if abs(px - x) > 2 or abs(py - y) > 2:
+                      say("the pointer is at", (px, py), "instead of", (int(x), int(y)))
+
+              def button(self, state):
+                  shell(f"global._trialPointer.notify_button(imports.gi.GLib.get_monotonic_time(), imports.gi.Clutter.BUTTON_PRIMARY, imports.gi.Clutter.ButtonState.{state})")
 
               def click(self, x, y, what):
                   say(f"click {what} at {int(x)},{int(y)}")
                   self.move(x, y)
                   time.sleep(0.2)
-                  self.send("NotifyPointerButton", "(ib)", 272, True)
+                  self.button("PRESSED")
                   time.sleep(0.08)
-                  self.send("NotifyPointerButton", "(ib)", 272, False)
+                  self.button("RELEASED")
+
+              def key(self, symbol, state):
+                  shell(f"global._trialKeys.notify_keyval(imports.gi.GLib.get_monotonic_time(), {symbol}, imports.gi.Clutter.KeyState.{state})")
+                  time.sleep(0.05)
 
               def keys(self, *symbols):
                   for symbol in symbols:
-                      self.send("NotifyKeyboardKeysym", "(ub)", symbol, True)
-                      time.sleep(0.05)
+                      self.key(symbol, "PRESSED")
                   for symbol in reversed(symbols):
-                      self.send("NotifyKeyboardKeysym", "(ub)", symbol, False)
-                      time.sleep(0.05)
+                      self.key(symbol, "RELEASED")
 
 
           ESCAPE, SUPER, UP, CONTROL, SHIFT, Q = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71
@@ -920,6 +923,21 @@ jobs:
               return portal
 
 
+          def print_logs():
+              for name in ("portal.log", "gnome-shell.log", "snap-firefox.log", "geckodriver.log", "strace-own.log"):
+                  path = TRIAL / name
+                  text = path.read_text(errors="replace").splitlines() if path.exists() else []
+                  if name == "geckodriver.log":
+                      text = [l for l in text if "WARN" in l or "ERROR" in l]
+                  print(f"::group::{name} ({len(text)} lines, at most the last 400)")
+                  print("\n".join(l[:600] for l in text[-400:]))
+                  print("::endgroup::", flush=True)
+              denied = [l for l in run("sudo", "dmesg").splitlines() if "DENIED" in l and ("firefox" in l or "kareero" in l or "portal" in l)]
+              say("AppArmor denials which name Firefox, the portal or Kareero:", len(denied))
+              for line in denied[-30:]:
+                  print("   ", line[:500])
+
+
           def main():
               faulthandler.dump_traceback_later(1500, exit=True)
               monitor = background(["dbus-monitor", "--session"], "dbus.log")
@@ -962,18 +980,7 @@ jobs:
                       to, reply = re.search(r"destination=(\S+)", line), re.search(r"reply_serial=(\d+)", line)
                       if to and reply and waiting.pop((to.group(1), reply.group(1)), None):
                           print("\n".join(l[:300] for l in lines[index:index + 5]))
-              for name in ("portal.log", "gnome-shell.log", "snap-firefox.log", "geckodriver.log", "strace-own.log"):
-                  path = TRIAL / name
-                  text = path.read_text(errors="replace").splitlines() if path.exists() else []
-                  if name == "geckodriver.log":
-                      text = [l for l in text if "WARN" in l or "ERROR" in l]
-                  print(f"::group::{name} ({len(text)} lines, at most the last 400)")
-                  print("\n".join(l[:600] for l in text[-400:]))
-                  print("::endgroup::", flush=True)
-              denied = [l for l in run("sudo", "dmesg").splitlines() if "DENIED" in l and ("firefox" in l or "kareero" in l or "portal" in l)]
-              say("AppArmor denials which name Firefox, the portal or Kareero:", len(denied))
-              for line in denied[-30:]:
-                  print("   ", line[:500])
+              print_logs()
               say("==== summary")
               for label, outcome in RESULTS.items():
                   say(label, "=", outcome)
@@ -983,7 +990,13 @@ jobs:
               sys.exit(0 if all(RESULTS.get(k) for k in needed) else 1)
 
 
-          main()
+
+          try:
+              main()
+          except Exception:
+              traceback.print_exc()
+              print_logs()
+              sys.exit(2)
           PYTHON
           sudo loginctl enable-linger "$USER"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
