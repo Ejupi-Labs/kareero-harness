@@ -15,6 +15,7 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) use ordinary_store::pause::{self, Cut};
+pub(crate) mod first_stop;
 
 const DOCUMENTS: &str = "career-documents.sqlite3";
 const HISTORY: &str = "history-mapping-drafts.sqlite3";

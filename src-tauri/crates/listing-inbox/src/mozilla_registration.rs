@@ -1,4 +1,5 @@
 use crate::host::{FIREFOX_PRINCIPAL, HOST_NAME, PAIRING_FILENAME};
+use ordinary_store::only_owner_writes::{Lookup, only_owner_writes, system_lists};
 use rustix::fs::OFlags;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -36,12 +37,18 @@ fn deny() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-fn owned_file(path: &Path, uid: u32, mode: u32, limit: u64) -> io::Result<(File, Metadata)> {
+fn owned_file(
+    path: &Path,
+    uid: u32,
+    mode: u32,
+    limit: u64,
+    lookup: Lookup,
+) -> io::Result<(File, Metadata)> {
     let parent = path.parent().ok_or_else(deny)?;
     for ancestor in parent.ancestors() {
         let metadata = fs::symlink_metadata(ancestor)?;
         let owner = metadata.uid();
-        let writable = metadata.mode() & 0o022 != 0;
+        let writable = !only_owner_writes(ancestor, &metadata, uid, lookup);
         let sticky_root = owner == 0 && metadata.mode() & 0o1000 != 0;
         if !metadata.is_dir()
             || (owner != 0 && owner != uid)
@@ -73,8 +80,9 @@ fn checked_file(
     limit: u64,
     identity: &Identity,
     mut output: impl Write,
+    lookup: Lookup,
 ) -> io::Result<()> {
-    let (file, meta) = owned_file(path, uid, mode, limit)?;
+    let (file, meta) = owned_file(path, uid, mode, limit, lookup)?;
     let mut digest = Sha256::new();
     let mut input = file.take(limit + 1);
     let mut buffer = [0; 8192];
@@ -102,6 +110,7 @@ pub(crate) fn verify(argument: &OsStr, directory: &Path, uid: u32) -> io::Result
         uid,
         &dirs::home_dir().ok_or_else(deny)?,
         &std::env::current_exe()?,
+        system_lists,
     )
 }
 
@@ -111,6 +120,7 @@ fn check_registration(
     uid: u32,
     home: &Path,
     executable: &Path,
+    lookup: Lookup,
 ) -> io::Result<String> {
     let manifest = home
         .join(".mozilla/native-messaging-hosts")
@@ -124,6 +134,7 @@ fn check_registration(
         uid,
         0o600,
         8192,
+        lookup,
     )?;
     let record: Installation = serde_json::from_reader(record.take(8193)).map_err(|_| deny())?;
     let transaction = uuid::Uuid::parse_str(&record.id).map_err(|_| deny())?;
@@ -142,6 +153,7 @@ fn check_registration(
         128 * 1024 * 1024,
         &record.files.executable,
         io::sink(),
+        lookup,
     )?;
     let mut pairing = Vec::new();
     checked_file(
@@ -151,6 +163,7 @@ fn check_registration(
         100,
         &record.files.pairing,
         &mut pairing,
+        lookup,
     )?;
     let principal = std::str::from_utf8(&pairing).map_err(|_| deny())?;
     let principal = principal.strip_suffix('\n').unwrap_or(principal);
@@ -165,6 +178,7 @@ fn check_registration(
         8192,
         &record.files.manifest,
         &mut contents,
+        lookup,
     )?;
     let descriptor: serde_json::Value = serde_json::from_slice(&contents).map_err(|_| deny())?;
     if descriptor
@@ -181,6 +195,7 @@ fn check_registration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ordinary_store::only_owner_writes::AccountLists;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn fixture_file(path: &Path, bytes: &[u8], mode: u32) -> Identity {
@@ -251,7 +266,7 @@ mod tests {
         let home = home.path();
         let uid = rustix::process::getuid().as_raw();
         let check = |arg: &Path, caller: &Path| {
-            check_registration(arg.as_os_str(), &app, uid, home, caller)
+            check_registration(arg.as_os_str(), &app, uid, home, caller, system_lists)
         };
         assert!(check(&manifest, &exe).is_ok());
         assert!(check(&home.join("foreign.json"), &exe).is_err());
@@ -312,6 +327,7 @@ mod tests {
                 rustix::process::getuid().as_raw(),
                 home.path(),
                 &exe,
+                system_lists,
             )
         };
         assert_eq!(check().unwrap(), FIREFOX_PRINCIPAL);
@@ -334,6 +350,60 @@ mod tests {
         }
     }
 
+    // Invented lists about whoever runs the test.
+    fn own_group(uid: u32, _: u32) -> AccountLists {
+        let gid = rustix::process::getegid().as_raw();
+        AccountLists {
+            name_services: Some("passwd: files\ngroup: files\n".into()),
+            accounts: Some(format!("mira:x:{uid}:{gid}::/srv/mira:/bin/sh\n")),
+            groups: Some(format!("mira:x:{gid}:\n")),
+            directory_service_running: false,
+            alternate_accounts: None,
+            alternate_groups: None,
+            user_records: Some(vec![]),
+            account_name: Some("mira".into()),
+            group: Some(("mira".into(), vec![])),
+        }
+    }
+
+    fn another_member(uid: u32, gid: u32) -> AccountLists {
+        AccountLists {
+            group: Some(("mira".into(), vec!["noor".into()])),
+            ..own_group(uid, gid)
+        }
+    }
+
+    #[test]
+    fn folders_which_only_a_private_group_may_write_admit_the_registered_addon() {
+        let Registration {
+            home,
+            app,
+            manifest,
+            exe,
+            ..
+        } = registration();
+        for folder in [
+            home.path().to_owned(),
+            home.path().join(".mozilla"),
+            manifest.parent().unwrap().to_owned(),
+            app.clone(),
+        ] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        let check = |lookup| {
+            check_registration(
+                manifest.as_os_str(),
+                &app,
+                rustix::process::getuid().as_raw(),
+                home.path(),
+                &exe,
+                lookup,
+            )
+        };
+        assert_eq!(check(own_group).unwrap(), FIREFOX_PRINCIPAL);
+        assert!(check(another_member).is_err());
+    }
+
     #[test]
     fn admission_uses_the_verified_pairing_bytes_when_the_path_changes() {
         let Registration {
@@ -350,6 +420,7 @@ mod tests {
                 rustix::process::getuid().as_raw(),
                 home.path(),
                 &exe,
+                system_lists,
             )
         };
         let approved = verify().unwrap();

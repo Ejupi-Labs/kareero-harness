@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { captureDocumentScroll } from './document-recovery-feedback';
+import { createContactDetailsPage, discardedWords, type ContactDetailsAdapter } from './contact-details';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
@@ -8,7 +9,7 @@ import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus
 
 type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
 type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
-type View = 'list' | 'editor' | 'review' | 'applicant-setup' | 'applicant-return';
+type View = 'list' | 'editor' | 'review' | 'contact' | 'applicant-setup' | 'applicant-return';
 type ApplicantReturnAttempt = {
   reference: string;
   workspaceCode?: string;
@@ -27,7 +28,9 @@ type Options = { adapter?: ProfileAdapter; reviewApplicant?: ReturnType<typeof c
   /** The page which asked for applicant setup, offered again once it is confirmed. */
   chosenPage?: () => string | undefined; onChosenPage?: () => void;
   /** Open the import over this page. Call the argument when the person comes back. */
-  onImportCv?: (returned: () => void) => void; announce?: (message: string) => void };
+  onImportCv?: (returned: () => void) => void; announce?: (message: string) => void;
+  /** Offer the name and contact details here. A profile which is discarded on leaving omits it, so nothing typed is lost with it. */
+  contactDetails?: ContactDetailsAdapter };
 const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
 const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
@@ -93,7 +96,23 @@ export function createCareerProfile(options: Options) {
   let epoch = 0, listSeq = 0, checkSeq = 0, focusVersion = 0, restoring = false;
   let message = '', error: { field: string; message: string } | null = null;
   const applicantView = () => view === 'applicant-setup' || view === 'applicant-return';
-  const announce = (text: string) => { if (!disposed && container?.isConnected && !applicantView()) options.announce?.(text); };
+  // Pages of this profile which a change in the facts must leave alone.
+  const otherPage = () => applicantView() || view === 'contact';
+  /** The page of contact details stands over a document, outside this profile. */
+  let contactAway = false;
+  const announce = (text: string) => { if (!disposed && container?.isConnected && !otherPage()) options.announce?.(text); };
+  const contact = options.contactDetails ? createContactDetailsPage({
+    adapter: options.contactDetails, makeId, deadlineMs,
+    onBack: () => { changeView('list'); render('contact-details'); },
+    onDiscard: (dropped, saveMayStand) => {
+      changeView('list');
+      message = discardedWords(dropped, !!saveMayStand);
+      render('contact-details');
+      if (message) announce(message);
+    },
+    onChange: () => { if (view === 'list') render(); },
+    announce: text => { if (!disposed && (contactAway || container?.isConnected && view === 'contact')) options.announce?.(text); },
+  }) : null;
 
   function retireReturn() {
     const reference = returnAttempt?.reference ?? returnEntry;
@@ -110,11 +129,12 @@ export function createCareerProfile(options: Options) {
   function changeView(next: View) {
     if (view === 'applicant-setup' && next !== view) withdrawApplicantReview();
     if (next !== view && (view === 'list' || view === 'applicant-return') && next !== 'applicant-return') retireReturn();
+    if (view === 'contact' && next !== view) contact?.unmount();
     view = next;
     if (next === 'list' && container && !applicationReturn) void probeReturn();
   }
   function renderFacts(focus?: string) {
-    if (!applicantView()) render(focus);
+    if (!otherPage()) render(focus);
   }
   function chosenPageAction() {
     const page = setupConfirmed ? options.chosenPage?.() : undefined;
@@ -123,6 +143,13 @@ export function createCareerProfile(options: Options) {
   function render(focus?: string, placeFocus?: (target: HTMLElement) => void) {
     if (!container || disposed) return;
     const el = container;
+    if (view === 'contact') {
+      // That page draws and focuses itself.
+      if (el.querySelector('[data-contact-details]')) return;
+      el.innerHTML = '<div data-contact-details></div>';
+      contact?.mount(el.firstElementChild as HTMLElement);
+      return;
+    }
     const active = el.ownerDocument.activeElement as HTMLElement | null;
     const oldFocus = active && el.contains(active) ? active.dataset.focus : undefined;
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] as const : null;
@@ -144,9 +171,11 @@ export function createCareerProfile(options: Options) {
       const offersImport = !applicationReturn && !!options.onImportCv;
       const importCv = offersImport ? button('Bring in a CV', 'import-cv', true) : '';
       const importNote = offersImport ? '<p class="supporting">A CV file which you bring in is kept in Career documents. Its text is not added to your confirmed facts.</p>' : '';
+      const contactAction = contact ? button(contact.unsaved() ? 'Resume contact details' : 'Name and contact details', 'contact-details', true) : '';
+      const contactNote = contact?.unsaved() && !applicationReturn ? `<p class="supporting">${contact.unconfirmed() ? 'Kareero could not confirm that your contact details were saved. What you typed' : 'Your contact details have changes which are not saved yet. They'} ${contact.unconfirmed() ? 'is' : 'are'} kept while Kareero is open.</p>` : '';
       const navigation = applicationReturn ? applicationBack :
-        `${setupOffered ? button(openApplicantSetupLabel,'applicant-setup',true) : ''}${returnAction}${chosenPageAction()}${button(backLabel,'back',true)}`;
-      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + importCv + navigation}</div>${importNote}${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+        `${contactAction}${setupOffered ? button(openApplicantSetupLabel,'applicant-setup',true) : ''}${returnAction}${chosenPageAction()}${button(backLabel,'back',true)}`;
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">${applicationReturn ? 'Choose what to include when you return.' : 'Keep what you have done alongside its source. You can start before choosing a goal.'}</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${returnAfterSave ? navigation + addFact : addFact + importCv + navigation}</div>${importNote}${contactNote}${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
     } else if (view === 'applicant-return') {
       body = `<section class="editor profile applicant-setup" aria-labelledby="applicant-return-heading">
         <h1 id="applicant-return-heading" tabindex="-1" data-focus="applicant-return-heading">Check a previous applicant setup</h1>
@@ -298,7 +327,7 @@ export function createCareerProfile(options: Options) {
     verified = done.currentFact;
     facts = [done.currentFact, ...facts.filter(f => f.id !== done.currentFact.id)];
     draft = null; attempt = null; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
-    if (applicantView()) { void loadList(); return; }
+    if (otherPage()) { void loadList(); return; }
     changeView('list');
     if (!container) return;
     render(ownsFocus ? 'profile-heading' : undefined);
@@ -732,6 +761,10 @@ export function createCareerProfile(options: Options) {
       changeView('list'); render('profile-heading'); return;
     }
     if (action === 'applicant-setup' && view === 'list') { openSetup(); return; }
+    if (action === 'contact-details' && view === 'list') {
+      ++epoch; editLoading = false; message = ''; changeView('contact'); render();
+      return;
+    }
     if (action === 'import-cv' && view === 'list') { options.onImportCv?.(() => render('import-cv')); return; }
     if (action === 'retry-applicant-setup' && view === 'applicant-setup') {
       if (checkingWorkspace) return;
@@ -879,6 +912,13 @@ export function createCareerProfile(options: Options) {
         if (container === el && applicationReturn === back) this.unmount();
       };
     },
+    /** The same page of contact details, with what was typed there, opened over a document. */
+    mountContactDetails(el: HTMLElement, back: (said?: string) => void) {
+      if (!contact || container || disposed) return () => {};
+      contactAway = true;
+      contact.mount(el, back);
+      return () => { contact.unmount(); contactAway = false; };
+    },
     mount(el: HTMLElement) {
       container = el;
       el.addEventListener('input', onInput);
@@ -918,7 +958,8 @@ export function createCareerProfile(options: Options) {
       applicationReturn = null;
       if (view === 'applicant-setup') withdrawApplicantReview();
       if (view === 'applicant-return') container?.querySelector('[aria-labelledby="applicant-return-heading"]')?.remove();
-      if (applicantView()) view = 'list';
+      contact?.unmount();
+      if (otherPage()) view = 'list';
       retireReturn();
       interruptFactReveal();
       if (!container) return;

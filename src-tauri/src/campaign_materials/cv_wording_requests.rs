@@ -94,7 +94,20 @@ pub(in crate::campaign_materials) fn reject_admitted_key(
     db: &Connection,
     request: Uuid,
 ) -> Result<(), Error> {
-    if storage_schema::recognize(db)?.has_cv_wording()
+    let catalogue = storage_schema::recognize(db)?;
+    // A request which sets contact details gives its ID to the revision it saves.
+    if catalogue.has_cv_drafts()
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)",
+                [request.to_string()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| Error::StoreUnavailable)?
+    {
+        return Err(Error::RequestConflict);
+    }
+    if catalogue.has_cv_wording()
         && db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM cv_wording_saves WHERE request=?1)",
@@ -108,7 +121,7 @@ pub(in crate::campaign_materials) fn reject_admitted_key(
     Ok(())
 }
 
-fn unused_request(db: &Connection, request: Uuid) -> Result<(), Error> {
+pub(super) fn unused_request(db: &Connection, request: Uuid) -> Result<(), Error> {
     if db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM cv_order_saves WHERE request=?1)
@@ -169,6 +182,7 @@ fn prepare(
             original,
             request.request_id,
             edited.authored_wording.as_ref(),
+            actual.contact_details.as_ref(),
         )?;
         (source, projected)
     } else {
@@ -185,6 +199,19 @@ fn prepare(
         content_digest: prepared.content_digest.clone(),
     };
     Ok((wording, prepared))
+}
+
+/// Whether a recorded request is the one which was prepared. The record holds
+/// the digest of the file as it was written then, which today's writer does not
+/// give on every system. The saved file of a finished request is compared by
+/// what it holds and proven by that digest.
+fn is_recorded_as(
+    (mut expected, prepared): (ReviewedWording, PreparedRevision),
+    recorded: &ReviewedWording,
+) -> Result<bool, Error> {
+    expected.candidate.review_digest = prepared.review_digest_over(&recorded.content_digest)?;
+    expected.content_digest.clone_from(&recorded.content_digest);
+    Ok(expected == *recorded)
 }
 
 fn recorded_receipt(
@@ -249,7 +276,10 @@ pub(super) fn verify_membership_edit(
     if request.parent != parent.operation
         || !matches!(receipt.outcome, Outcome::Committed { revision } if revision == *current)
         || receipt.wording.candidate != *current
-        || prepare(request, original, parent, previous)?.0 != receipt.wording
+        || !is_recorded_as(
+            prepare(request, original, parent, previous)?,
+            &receipt.wording,
+        )?
     {
         return Err(Error::StoreUnavailable);
     }
@@ -271,13 +301,13 @@ fn read_exact(db: &Connection, input: &ReceiptInput) -> Result<Option<Receipt>, 
     let parent = draft.exact_revision(db, &wording.request.parent)?;
     let parent_material = verified_material(db, &draft.scope, &parent)?;
     let (root, original) = original_material(db, &draft)?;
-    let (expected, _) = prepare(
+    let prepared = prepare(
         &wording.request,
         (&root, &original),
         &parent,
         &parent_material.draft,
     )?;
-    if expected != *wording {
+    if !is_recorded_as(prepared, wording)? {
         return Err(Error::StoreUnavailable);
     }
     match &receipt.outcome {

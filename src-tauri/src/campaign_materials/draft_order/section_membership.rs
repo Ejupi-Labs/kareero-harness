@@ -5,9 +5,10 @@ use super::{
     Stored, has_exact_file_claim, key, order_for, revision_in,
 };
 use crate::campaign_materials::{
-    DraftParagraph, Provenance, cv_wording::AuthoredWording, deterministic_paragraphs, docx,
+    DraftParagraph, Provenance, cv_wording::AuthoredWording, deterministic_paragraphs, docx_holds,
     lookup_review_row,
 };
+use crate::contact_details::DocumentDetails;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -151,7 +152,12 @@ impl MembershipSource {
         if allowed {
             // Generated operation IDs and request IDs have the same encoded length.
             let projected = self.project_request(input, input.request_id)?;
-            crate::campaign_materials::stored_review_record(&projected)?;
+            crate::campaign_materials::stored_review_record(&projected).map_err(
+                |error| match input.intent.contact_details() {
+                    Some(_) => Error::TooLongWithContactDetails,
+                    None => error,
+                },
+            )?;
         }
         Ok(())
     }
@@ -180,6 +186,11 @@ impl MembershipSource {
             &self.original,
             operation_id,
             self.parent.authored_wording.as_ref(),
+            request
+                .intent
+                .contact_details()
+                .unwrap_or(&self.parent.contact_details)
+                .as_ref(),
         )
     }
 
@@ -222,6 +233,7 @@ impl MembershipSource {
             &self.original,
             operation_id,
             self.parent.authored_wording.as_ref(),
+            self.parent.contact_details.as_ref(),
         )?;
         if restored.is_some_and(|block| !block.matches_effective_words(&projected)) {
             return Err(Error::StoreUnavailable);
@@ -292,6 +304,7 @@ impl SectionMembership {
             original,
             parent.operation.operation_id,
             retained.authored_wording.as_ref(),
+            retained.contact_details.as_ref(),
         )?;
         reconstructed.request.operation_id = retained.request.operation_id;
         reconstructed
@@ -308,6 +321,8 @@ impl SectionMembership {
         root_draft: &Draft,
         operation_id: Uuid,
         wording: Option<&AuthoredWording>,
+        // Those of the revision being built or checked, not of the original.
+        contact_details: Option<&DocumentDetails>,
     ) -> Result<Draft, Error> {
         let Self::RootedSections {
             draft_id,
@@ -357,6 +372,7 @@ impl SectionMembership {
         }
 
         let mut projected = effective.clone();
+        projected.contact_details = contact_details.cloned();
         projected.request.operation_id = Some(operation_id);
         projected.request.facts.clear();
         projected.facts.clear();
@@ -469,7 +485,7 @@ impl SectionMembership {
             || material.draft.authored_wording.is_some()
             || revision.order != order_for(&material.draft)
             || DraftScope::from_material(&material.draft)? != draft.scope
-            || docx(&material.draft)? != material.bytes
+            || !docx_holds(&material.draft, &material.bytes)?
         {
             return Err(Error::StoreUnavailable);
         }
@@ -483,9 +499,9 @@ impl SectionMembership {
         revision: &Revision,
         material: &Stored,
     ) -> Result<(), Error> {
-        super::check_unauthored_material(db, &revision.operation)?;
+        super::check_unauthored_material(db, &revision.operation, &material.draft, Some(original))?;
         Self::for_parent(draft.id, root, original, revision, &material.draft)?;
-        if docx(&material.draft)? != material.bytes {
+        if !docx_holds(&material.draft, &material.bytes)? {
             return Err(Error::StoreUnavailable);
         }
         Ok(())
@@ -514,13 +530,18 @@ impl SectionMembership {
             || revision.authored_wording_digest != wording.map(key).transpose()?
             || &revision.order != included
             || DraftScope::from_material(&material.draft)? != draft.scope
-            || self.project(original, revision.operation.operation_id, wording)? != material.draft
-            || docx(&material.draft)? != material.bytes
+            || self.project(
+                original,
+                revision.operation.operation_id,
+                wording,
+                material.draft.contact_details.as_ref(),
+            )? != material.draft
+            || !docx_holds(&material.draft, &material.bytes)?
             || material.save_attempted != has_exact_file_claim(db, *draft_id, &revision.operation)?
         {
             return Err(Error::StoreUnavailable);
         }
-        Ok(())
+        super::check_contact_details(db, draft, revision, &material.draft, Some(original))
     }
 
     pub(super) fn verify_predecessor(

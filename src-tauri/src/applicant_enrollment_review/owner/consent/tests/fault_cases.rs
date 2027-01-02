@@ -55,10 +55,9 @@ fn assert_scope_held(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn identical_confirmation_during_binding_returns_pending_and_then_exact_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, presentation) = begin_named_window(&reviews, &location, &config);
     let id = presentation.review_id;
@@ -99,24 +98,25 @@ fn identical_confirmation_during_binding_returns_pending_and_then_exact_receipt(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn physically_replacing_and_restoring_control_withholds_warm_original() {
     substitute_warm_storage(true, &CONTROL_FILES);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn physically_replacing_and_restoring_registry_main_withholds_warm_original() {
     substitute_warm_storage(false, &[MAIN]);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn physically_replacing_and_restoring_journal_withholds_warm_original() {
     substitute_warm_storage(false, &[JOURNAL]);
 }
 
 fn substitute_warm_storage(control: bool, names: &[&str]) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     assert!(matches!(
@@ -186,10 +186,9 @@ fn recover_comparison_copy(original: &Path, destination: &Path) -> [i64; 4] {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let reviews = ApplicantSetupReviews::default();
     let (_, original) = begin_named_window(&reviews, &location, &config);
     let scratch = boundary_fixture(&location);
@@ -258,7 +257,7 @@ fn restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle() {
 #[test]
 #[ignore = "launched in a separate process by the named original interruption cases"]
 fn stop_named_owner_at_the_original_binding_boundary() {
-    let (location, config) = isolated_application_paths().unwrap();
+    let (location, config) = isolated_application_paths();
     let scratch = boundary_fixture(&location);
     let point = env::var("KAREERO_NAMED_BINDING_STOP").unwrap();
     let reviews = ApplicantSetupReviews::default();
@@ -291,24 +290,25 @@ fn stop_named_owner_at_the_original_binding_boundary() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_start_after_named_prebinding_interrupt_leaves_original_held() {
     compare_interrupted_named_binding("prebinding", 81, [0, 0, 0, 1]);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_start_before_binding_header_invalidation_holds_the_original() {
     compare_interrupted_named_binding("before-header", 82, [0, 0, 0, 1]);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn cold_start_after_binding_header_sync_preserves_commit_but_holds_owner() {
     compare_interrupted_named_binding("after-sync", 83, [1, 1, 1, 1]);
 }
 
 fn compare_interrupted_named_binding(point: &str, code: i32, expected: [i64; 4]) {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let scratch = boundary_fixture(&location);
     let saved_item = fs::read(location.join("old-saved-item")).unwrap();
     let test = concat!(
@@ -395,11 +395,10 @@ fn compare_interrupted_named_binding(point: &str, code: i32, expected: [i64; 4])
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn indistinguishable_legacy_and_lost_enrollment_hold_old_scope_then_allow_only_new_identity() {
     use crate::{goal_store::GoalStore, goals::CreateGoalInput};
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let scratch = boundary_fixture(&location);
     let legacy_location = scratch.join("legacy-data/com.ejupilabs.kareero");
     let legacy_config = scratch.join("legacy-config/com.ejupilabs.kareero");

@@ -79,11 +79,15 @@ function paragraphView(doc: Document, original: ConfirmedPacketCv, result: Extra
       label = `Confirmed fact · ${fact.source} · Fact ${source.id} · Revision ${source.revision}`;
     } else if (source.kind === 'narrative') {
       label = `Selected narrative · Version ${source.fileVersionId} · SHA-256 ${source.contentDigest}`;
+    } else if (source.kind === 'contact_details') {
+      label = 'Your contact details';
     } else {
       label = `Verified opportunity · ${listing.authority} / ${listing.tenant} / ${listing.postingId} · Observation ${listing.verificationId} · Text SHA-256 ${listing.textSha256}`;
     }
     words.textContent = paragraph.text;
-    words.lang = draft.request.language; words.dir = 'auto'; words.dataset.savedCvParagraph = paragraph.style;
+    // Contact details are not written in the language of the document.
+    if (source.kind !== 'contact_details') words.lang = draft.request.language;
+    words.dir = 'auto'; words.dataset.savedCvParagraph = paragraph.style;
     caption.textContent = paragraph.equivalent ? `${label} · Equivalent Unicode text` : label;
     caption.dir = 'auto'; item.append(words, caption); list.append(item);
   }

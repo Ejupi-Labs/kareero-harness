@@ -4,12 +4,12 @@ Workflows named test files one by one, so a new file could stay unrun without an
 
 ## Behavior
 
-- A workflow runs whole test folders by discovery. The hosted log shows the number of tests run in each folder.
+- A workflow runs whole test folders by discovery, in one process or split over several. The hosted log shows the number of tests run in each folder.
 - The interface tests run on Linux as well as on Windows.
 - A guard fails when a test file is neither run by a workflow nor listed with a reason. A file run only by a manually started workflow counts as run.
 - The list of checks run by hand lives beside the guard. Each entry says what the check needs and how to run it.
 - A test is deleted only when the program or code it tests no longer exists.
-- Ignored Rust tests and account tests are outside this change.
+- Ignored and skipping tests are covered by specs/open-documents-of-earlier-versions.
 
 ## Acceptance and verification
 
@@ -23,4 +23,4 @@ Workflows named test files one by one, so a new file could stay unrun without an
 
 ## Limits
 
-The guard reads the workflow text for the commands this repository uses: `unittest discover`, `npm test`, and a file named to `python3`, `node --test` or PowerShell. It ignores a job that checks out only a fixed earlier revision. It does not evaluate `if:` conditions.
+The guard reads the workflow text for the commands this repository uses: `unittest discover`, `npm test`, and a file named to `python3`, `node --test` or PowerShell. It ignores a job that checks out only a fixed earlier revision. It ignores a job switched off with a plain `if: false` and evaluates no other `if:` condition.

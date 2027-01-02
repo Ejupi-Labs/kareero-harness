@@ -3,7 +3,7 @@
 //! which waits for that window without a limit.
 use std::collections::HashMap;
 
-use dbus_secret_service::{Collection, EncryptionType, Error, SecretService};
+use dbus_secret_service::{Collection, EncryptionType, Error, Item, SecretService};
 use uuid::Uuid;
 
 use crate::vault::StoreProblem;
@@ -14,6 +14,68 @@ pub(crate) const PROMPT_SECONDS: u64 = 120;
 pub(crate) fn unlock(prompt_seconds: u64) -> Result<(), StoreProblem> {
     let service = connect(prompt_seconds)?;
     unlocked(&service).map(drop)
+}
+
+/// Remove what was saved for `account`, unless that would need an unlock window.
+pub(crate) fn remove_unasked(owner: &str, account: &str) -> Result<(), StoreProblem> {
+    // No time for a prompt: a window which the store wants is never shown.
+    let service = connect(0)?;
+    let keyring = service
+        .get_default_collection()
+        .map_err(|error| problem(&error))?;
+    remove_where_open(&Saved {
+        service: &service,
+        keyring: &keyring,
+        attributes: HashMap::from([("service", owner), ("username", account)]),
+    })
+}
+
+/// What a removal without a window asks the store.
+trait SavedEntries {
+    type Entry;
+    fn keyring_locked(&self) -> Result<bool, StoreProblem>;
+    /// The entries of one name: those which are open, and whether any is locked.
+    fn find(&self) -> Result<(Vec<Self::Entry>, bool), StoreProblem>;
+    fn delete(&self, entry: &Self::Entry) -> Result<(), StoreProblem>;
+}
+
+/// A locked keyring can answer that it has no such entry, so it is refused
+/// first, and so is a locked entry: removing either would ask for an unlock.
+fn remove_where_open(store: &impl SavedEntries) -> Result<(), StoreProblem> {
+    if store.keyring_locked()? {
+        return Err(StoreProblem::Locked);
+    }
+    let (open, locked) = store.find()?;
+    if locked {
+        return Err(StoreProblem::Locked);
+    }
+    open.iter().try_for_each(|entry| store.delete(entry))
+}
+
+struct Saved<'a> {
+    service: &'a SecretService,
+    keyring: &'a Collection<'a>,
+    attributes: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> SavedEntries for Saved<'a> {
+    type Entry = Item<'a>;
+
+    fn keyring_locked(&self) -> Result<bool, StoreProblem> {
+        self.keyring.is_locked().map_err(|error| problem(&error))
+    }
+
+    fn find(&self) -> Result<(Vec<Item<'a>>, bool), StoreProblem> {
+        let found = self
+            .service
+            .search_items(self.attributes.clone())
+            .map_err(|error| problem(&error))?;
+        Ok((found.unlocked, !found.locked.is_empty()))
+    }
+
+    fn delete(&self, entry: &Item<'a>) -> Result<(), StoreProblem> {
+        entry.delete().map_err(|error| problem(&error))
+    }
 }
 
 /// The test entry has one name, so one left behind can be found and removed.
@@ -163,6 +225,52 @@ mod tests {
             assert_eq!(store.kept.get(), 0);
             assert_eq!(*store.calls.borrow(), ["remove", "save", "remove"]);
         }
+    }
+
+    /// A store which holds two entries of one name.
+    #[derive(Default)]
+    struct Named {
+        keyring_locked: bool,
+        entry_locked: bool,
+        searched: Cell<bool>,
+        deleted: RefCell<Vec<u8>>,
+    }
+
+    impl SavedEntries for Named {
+        type Entry = u8;
+
+        fn keyring_locked(&self) -> Result<bool, StoreProblem> {
+            Ok(self.keyring_locked)
+        }
+
+        fn find(&self) -> Result<(Vec<u8>, bool), StoreProblem> {
+            self.searched.set(true);
+            Ok((vec![1, 2], self.entry_locked))
+        }
+
+        fn delete(&self, entry: &u8) -> Result<(), StoreProblem> {
+            self.deleted.borrow_mut().push(*entry);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_removal_without_a_window_touches_nothing_which_is_locked() {
+        let locked = Named {
+            keyring_locked: true,
+            ..Default::default()
+        };
+        assert_eq!(remove_where_open(&locked), Err(StoreProblem::Locked));
+        assert!(!locked.searched.get() && locked.deleted.borrow().is_empty());
+        let one_locked = Named {
+            entry_locked: true,
+            ..Default::default()
+        };
+        assert_eq!(remove_where_open(&one_locked), Err(StoreProblem::Locked));
+        assert!(one_locked.deleted.borrow().is_empty());
+        let open = Named::default();
+        assert_eq!(remove_where_open(&open), Ok(()));
+        assert_eq!(*open.deleted.borrow(), [1, 2]);
     }
 
     #[test]

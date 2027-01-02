@@ -171,6 +171,17 @@ impl OriginalReportForm {
         Ok(())
     }
 
+    /// The person's set up or finish replaced what an earlier save of this
+    /// child could have reached, under the same writing lock. Its offer is
+    /// dropped, so that a report can be recorded again in this visit.
+    pub(crate) fn forget_offer(&self) -> Result<(), PrivateStoreUnavailable> {
+        *self
+            .first_save
+            .lock()
+            .map_err(|_| PrivateStoreUnavailable)? = None;
+        Ok(())
+    }
+
     /// A separate deliberate action can rotate a settled form, after the
     /// owner's fresh report-only projection verified both custody and capacity.
     pub(crate) fn offer_fresh(
@@ -340,6 +351,20 @@ impl<C: ReportWritingNamespace> PreparedPairCustody for ReportCommitCustody<'_, 
             self.settlement_current(PreparedPairUse::OriginalObjects)
         })
     }
+}
+
+/// Ask the guard of a report write about one settlement, as SQLite does, so
+/// that a test can change one fact at a time.
+#[cfg(test)]
+pub(crate) fn ask_report_write(
+    custody: &impl ReportWritingNamespace,
+    settlement: &ReportSettlementLease<'_>,
+) -> bool {
+    ReportCommitCustody {
+        store: custody,
+        settlement,
+    }
+    .originals_current(PreparedPairUse::OriginalObjects)
 }
 
 /// A request supplied to a passive exact read cannot construct a first Save.

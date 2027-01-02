@@ -93,7 +93,7 @@ impl Visit<'_> {
 
     pub(super) fn prepare(
         &self,
-        review: Option<SavedEmployerReview>,
+        review: Option<Arc<SavedEmployerReview>>,
     ) -> Result<Value, Unavailable> {
         let mut state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         if matches!(*state, Stage::Submitted(_)) {
@@ -153,7 +153,7 @@ impl Visit<'_> {
         *state = Stage::Offered(Box::new(Offer {
             request,
             head,
-            review,
+            review: Some(review),
             coverage,
             original: choices.original,
             documents: choices.documents,
@@ -161,7 +161,7 @@ impl Visit<'_> {
         Ok(response)
     }
 
-    pub(super) fn save(&self, intent: Intent) -> Result<Value, Unavailable> {
+    pub(super) fn save(&self, intent: Intent, attempt: &Attempt) -> Result<Value, Unavailable> {
         let mut state = self.detail.draft.0.try_lock().map_err(|_| Unavailable)?;
         let Stage::Offered(review) = &*state else {
             return Ok(status("unconfirmed"));
@@ -190,7 +190,11 @@ impl Visit<'_> {
             return Err(Unavailable);
         };
         drop(state);
-        if !self.current_review(&offer.review) {
+        attempt.submitted.set(true);
+        let Some(review) = offer.review else {
+            return Ok(status("stale"));
+        };
+        if !self.current_review(&review) {
             return Ok(status("stale"));
         }
         if self.owner.profile_identity() != Some(offer.original.0) {
@@ -201,12 +205,12 @@ impl Visit<'_> {
             self.owner,
             self.entry,
             self.live,
-            offer.review.evidence(),
+            review.evidence(),
             |coverage, policy_current| {
                 if !coverage.clear_for_draft() {
                     return Ok(status("excluded"));
                 }
-                if coverage != offer.coverage || !self.current_review(&offer.review) {
+                if coverage != offer.coverage || !self.current_review(&review) {
                     return Ok(status("stale"));
                 }
                 let cv = &request.document;
@@ -229,7 +233,7 @@ impl Visit<'_> {
                                     && document_current()
                             },
                         };
-                        let reviewed = self.reviewing(&offer.review);
+                        let reviewed = self.reviewing(&review);
                         if !held.current() || !reviewed.current() {
                             return Err(Unconfirmed);
                         }
@@ -237,11 +241,16 @@ impl Visit<'_> {
                         DraftWrite {
                             root: self.root,
                             expected: &self.detail.expected,
-                            employer: offer.review.evidence(),
+                            employer: review.evidence(),
                             request: &request,
                             saved_at: OffsetDateTime::now_utc().unix_timestamp(),
                         }
-                        .append(self.owner, &held, &reviewed)
+                        .append(
+                            self.owner,
+                            &held,
+                            &reviewed,
+                            &attempt.may_have_changed,
+                        )
                     },
                 );
                 match result {

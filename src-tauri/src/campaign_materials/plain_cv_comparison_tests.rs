@@ -12,7 +12,9 @@ use serde_json::json;
 use std::{env, fs, path::PathBuf};
 use uuid::Uuid;
 
+mod contact_details_form;
 mod graphical;
+mod saved_word_files;
 
 const TITLE: &str = "Bakery role";
 const NARRATIVE: &str = "Léa D’Avila\nGenève · lea.davila@example.invalid";

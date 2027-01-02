@@ -3,11 +3,13 @@ use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
 mod application_ways;
 mod captured_packet_attachments;
+mod contact_details_requests;
 mod employer_replies;
 mod employer_reply_journey;
 mod excluded_employers;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
+pub(crate) mod filled_forms;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
 mod saved_answers;
@@ -2599,15 +2601,22 @@ pub(crate) fn exercise_companion_claim(
         )
         .is_err()
     );
-    let stopped =
-        companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
+    let stopped = companion_application::stop(
+        root,
+        &goal,
+        &stop_request(placement.revision),
+        super::delivery_reports::Answer::NotSubmitted,
+    )
+    .unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
     {
         use super::application_ways::{SavedPacket, describe};
         let operation = binding.packet.clone();
         let packet = SavedPacket::Documents { operation };
         let stopped = describe(root, &packet, || Browser::Paired).unwrap();
-        assert!(stopped.form == Form::AttemptRecorded);
+        // A stopped form was not sent, so the documents are answered like any others.
+        // The posting of this fixture is not one whose page Kareero fills in.
+        assert!(stopped.form == Form::NoneSupported);
     }
     assert!(
         companion_application::complete_placement(
@@ -2804,11 +2813,28 @@ pub(crate) fn exercise_companion_claim(
             .unwrap()
             .unwrap()
     };
+    // The browser forms under Today, Applications: state, documents and title.
+    let listed_forms = || {
+        use super::sent_applications::{self, Record};
+        sent_applications::read(root)
+            .unwrap()
+            .applications
+            .into_iter()
+            .filter_map(|row| match row.record {
+                Record::FormPage { packet, .. } => {
+                    Some((row.confirmed, packet, row.role.is_some()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     let claimed = companion_application::claim(root, &goal, &submission, || Ok(binding.clone()))
         .unwrap()
         .unwrap();
     assert_eq!(claimed.state, State::Uncertain);
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 0));
+    // The stopped placement before it is not listed.
+    assert_eq!(listed_forms(), [(false, binding.packet.clone(), true)]);
     assert!(
         companion_application::claim(root, &goal, &submission, || {
             panic!("exact replay cannot rebind the browser")
@@ -2841,6 +2867,7 @@ pub(crate) fn exercise_companion_claim(
     assert_eq!(done.state, State::Confirmed);
     assert_eq!(done.confirmation, Some(evidence.clone()));
     assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    assert_eq!(listed_forms(), [(true, binding.packet.clone(), true)]);
     // The page of these documents shows the record and opens no new form.
     let submitted = ways(Browser::Paired);
     assert!(submitted.form == Form::AttemptRecorded);
@@ -2848,7 +2875,7 @@ pub(crate) fn exercise_companion_claim(
     assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
     assert!(matches!(
         submitted.earlier.applications.as_slice(),
-        [Listed::FormPage { sent, packet }] if sent.confirmed && *packet == binding.packet
+        [Listed::FormPage { sent, packet, filled_only: false }] if sent.confirmed && *packet == binding.packet
     ));
     let verified = companion_application::status(root, &goal, attempt).unwrap();
     assert_eq!(verified.receipt.unwrap(), done);
@@ -2929,6 +2956,7 @@ impl Mail for HeldMail<'_> {
 
 #[test]
 fn a_reply_names_each_send_still_running_and_none_is_saved() {
+    use super::sent_applications;
     use std::{
         future::Future,
         task::{Context, Waker},
@@ -2974,6 +3002,15 @@ fn a_reply_names_each_send_still_running_and_none_is_saved() {
                 )
                 .unwrap();
             assert!(!saved.contains("runningSends"));
+            // An email which is being sent is listed as not confirmed.
+            let listed: Vec<_> = sent_applications::read(f.root())
+                .unwrap()
+                .applications
+                .into_iter()
+                .map(|row| row.confirmed)
+                .collect();
+            let being_sent = status == DeliveryStatus::Sending;
+            assert_eq!(listed, [false][..usize::from(being_sent)]);
             // A read which began while the send ran still names it.
             let before = live.keys();
             drop(operation);

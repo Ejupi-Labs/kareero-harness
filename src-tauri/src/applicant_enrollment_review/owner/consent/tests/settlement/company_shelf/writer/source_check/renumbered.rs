@@ -13,12 +13,12 @@ fn follow_save_then_renumber_the_disk() {
     // The page names its trade registration, which notes and drafts rely on.
     let page = "https://alder.example/works";
     let fixture =
-        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"))
-            .expect("marked isolated Linux account case");
+        OriginalSourceFixture::install_page(page, page, Some("Trade register: Synthetic 47"));
     let (config, location) = (&fixture.config, &fixture.location);
     let (goal, follow) = (fixture.original.goal(), fixture.original.request());
     let issuer = FirstApplicantAuthority::new(config.clone());
-    Entries::save_company_records(location, &issuer, goal, follow);
+    let database = fixture.pair.join("followed-companies.sqlite3");
+    Entries::save_company_records(location, &issuer, goal, follow, &database);
 
     renumbered_disk::restart_process();
     Entries::read_and_save_company_records_again(location, &issuer, goal, follow);

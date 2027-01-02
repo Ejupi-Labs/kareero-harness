@@ -215,10 +215,9 @@ impl<'a> Visit<'a> {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_original_campaign_approval_cannot_resume_after_reinstatement() {
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let mut visit = Visit::open(&fixture);
     assert_eq!(visit.read().revision, 0);
     let mut wrong = visit.review(0, 0);
@@ -388,7 +387,7 @@ fn original_evidence(held: &HeldSavedGoal<'_>) -> Result<[u8; 32], AgentError> {
 #[ignore = "fresh-process read of the marked disposable goal from a private pipe"]
 fn read_the_original_review_and_its_attempt() {
     use std::io::Read;
-    let (profile, config) = local_letter_test_owner::isolated_location().unwrap();
+    let (profile, config) = local_letter_test_owner::isolated_location();
     let mut handoff = Vec::new();
     std::io::stdin()
         .lock()
@@ -430,11 +429,10 @@ fn read_the_original_review_and_its_attempt() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn an_exclusion_after_claim_keeps_both_reservations_without_contact() {
     use campaign::{Prevention, TransferOutcome};
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let mut visit = Visit::open(&fixture);
     let approved = visit.approved(0);
     let input = visit.submit(&approved, 0);
@@ -514,11 +512,10 @@ fn an_exclusion_after_claim_keeps_both_reservations_without_contact() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn a_later_exclusion_preserves_the_original_application_arrival() {
     use campaign::TransferOutcome;
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let mut visit = Visit::open(&fixture);
     let original = visit.approved(0);
     let approved = visit.approved(0);

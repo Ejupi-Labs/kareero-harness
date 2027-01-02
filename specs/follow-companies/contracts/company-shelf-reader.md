@@ -226,7 +226,7 @@ Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). These st
 
 - `{"status":"set_up_again","newEntry":true}` when [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) is offered. `newEntry` is true when the action appends `set_up_again`, so that the page warns about earlier versions. It is false after entry 1, and when the entry is already there and the action only completes the row.
 - `{"status":"unfinished_first_follow"}` when the first company is saved and the list can be finished.
-- `{"status":"unfinished_save"}` when a ready store has an active journal which the start-up recovery did not end.
+- `{"status":"unfinished_save"}` when a ready store has an active journal of a stopped later save which the start-up recovery did not end. The two [journals which are left alone](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) are not such a save: they are `unusable`.
 - `{"status":"unusable"}` when Kareero positively finds storage which it cannot use.
 
 A busy account or store and an owner which cannot be verified stay `unavailable`. `stale_parent` keeps precedence.

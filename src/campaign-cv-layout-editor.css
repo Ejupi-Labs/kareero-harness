@@ -98,13 +98,20 @@
   font-size: 1.09rem;
 }
 .cv-layout-sheet [data-layout-paragraph] + [data-layout-paragraph] { margin-block-start: .65rem; }
-.cv-layout-sheet > [data-layout-paragraph]:first-child { font-size: 1.45rem; line-height: 1.3; }
+.cv-layout-sheet > [data-layout-paragraph]:first-child:not([data-body-line]) { font-size: 1.45rem; line-height: 1.3; }
+.cv-layout-sheet [data-layout-paragraph][data-heading-line] { font-size: 1.25rem; line-height: 1.35; font-weight: 650; }
+.cv-layout-sheet [data-layout-paragraph][data-job-title-line] { margin-block-start: 1.1rem; font-weight: 700; }
+/* The whole document stands on one side; a contact line still reads in its own direction. */
+.cv-layout-sheet [data-contact-details] { text-align: left; }
+.cv-layout-sheet[data-from-right] > [data-layout-paragraph] { text-align: right; }
 .cv-layout-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
   margin-block-start: 1.25rem;
 }
+/* Every line stands on the side of its document, and reads in its own direction. */
+.cv-layout-columns[dir="rtl"] [data-layout-paragraph] { text-align: right; }
 .cv-layout-sheet h4.cv-layout-marker {
   display: block;
   color: var(--muted);

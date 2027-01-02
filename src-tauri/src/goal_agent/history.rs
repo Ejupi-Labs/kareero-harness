@@ -1,4 +1,5 @@
 use super::{
+    delivery_reports::{self, Job},
     employer_exclusions::{self, Contact},
     store::{self, Store, sha_hex},
     types::{AgentError, Result, unavailable, uuid},
@@ -580,31 +581,56 @@ pub(super) fn check_application(
     source: &crate::vacancy_assessment::EvidenceSource,
     contact: Contact<'_>,
 ) -> Result<(String, Option<String>)> {
+    check_other_applications(root, tx, source, contact, None)
+}
+
+/// `own` names an attempt whose reservation of this job is not another one.
+fn check_other_applications(
+    root: &Path,
+    tx: &Transaction<'_>,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    contact: Contact<'_>,
+    own: Option<&str>,
+) -> Result<(String, Option<String>)> {
     let posting = super::tools::posting_identity(source)?;
     let publication = owned_publication(source);
     let [url, _] = publication_aliases(publication.as_deref());
     // Before any row is written and before anything personal leaves.
     employer_exclusions::check(root, tx, source, contact)?;
     store::ensure_history(tx)?;
-    check_recorded(root, tx, &posting, publication.as_deref())?;
+    check_recorded(
+        root,
+        tx,
+        &posting,
+        publication.as_deref(),
+        own.map(|attempt| (attempt, source.goal_id.as_str())),
+    )?;
     Ok((posting, url))
 }
 
 /// Refuse a posting to which an application is recorded, sent or possibly sent,
-/// by any way of applying.
+/// by any way of applying. A filled browser form reserves its job and counts as
+/// recorded, and so does one which the person says they may have submitted.
+/// `own` names the attempt and the goal of a form which is being submitted: its
+/// own unsettled reservation is not another application.
 fn check_recorded(
     root: &Path,
     db: &Connection,
     posting: &str,
     publication: Option<&str>,
+    own: Option<(&str, &str)>,
 ) -> Result<()> {
     let [url, alias] = publication_aliases(publication);
     check_delivery(db, posting, publication)?;
+    let (attempt, goal) = own.unzip();
     let duplicate: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE posting_key=?1 OR url_key IN (?2,?3))",
-        params![posting, url, alias], |row| row.get(0),
+        "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE (posting_key=?1 OR url_key IN (?2,?3))
+            AND NOT (attempt IS ?4 AND goal IS ?5 AND channel='portal' AND settled=0))",
+        params![posting, url, alias, attempt, goal], |row| row.get(0),
     )?;
-    if duplicate {
+    let sent_form =
+        !delivery_reports::sent_forms(db, Some(posting), &[url.clone(), alias.clone()])?.is_empty();
+    if duplicate || sent_form {
         return Err(AgentError::new("duplicate_application"));
     }
     if store::prior_delivery_from_sessions(db, posting)? {
@@ -650,7 +676,7 @@ pub(super) fn already_applied(
     } else {
         posting.source_url.clone()
     };
-    match check_recorded(root, db, &key, Some(&publication)) {
+    match check_recorded(root, db, &key, Some(&publication), None) {
         Ok(()) => Ok(false),
         Err(error)
             if matches!(
@@ -677,14 +703,98 @@ pub(super) fn claim_application(
         SubmissionChannel::Mail => "mail",
         SubmissionChannel::Portal => "portal",
     };
-    let inserted = tx.execute(
-        "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,?5,0) ON CONFLICT DO NOTHING",
-        params![posting, url, attempt, source.goal_id, kind],
-    )?;
-    if inserted != 1 {
+    if !insert_reservation(tx, &posting, url.as_deref(), attempt, &source.goal_id, kind)? {
         return Err(AgentError::new("duplicate_application"));
     }
     Ok(SubmissionIdentity { posting, url })
+}
+
+/// Reserve a job for one attempt; false when another attempt holds it.
+fn insert_reservation(
+    tx: &Transaction<'_>,
+    posting: &str,
+    url: Option<&str>,
+    attempt: &str,
+    goal: &str,
+    channel: &str,
+) -> Result<bool> {
+    Ok(tx.execute(
+        "INSERT INTO submission_sources VALUES (?1,?2,?3,?4,?5,0) ON CONFLICT DO NOTHING",
+        params![posting, url, attempt, goal, channel],
+    )? == 1)
+}
+
+/// The claim of a browser form which was reserved when it was filled. Every check
+/// of a new application applies, and only the reservation of this attempt is
+/// its own. A form filled without one gets it here.
+pub(super) fn claim_filled_form(
+    root: &Path,
+    tx: &Transaction<'_>,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    attempt: &str,
+) -> Result<()> {
+    check_other_applications(root, tx, source, Contact::FORM, Some(attempt))?;
+    reserve_form(tx, Some(source), attempt)?;
+    let own: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 AND goal=?2 AND channel='portal' AND settled=0)",
+        params![attempt, source.goal_id],
+        |row| row.get(0),
+    )?;
+    if !own {
+        return Err(AgentError::new("duplicate_application"));
+    }
+    Ok(())
+}
+
+/// Keep the job of a browser form reserved, without asking whether it may be
+/// applied for: the form may already have been sent. A job which another
+/// attempt holds stays with that one. Returns the job of the form, which its
+/// reservation names, or its saved documents when it has none.
+pub(super) fn reserve_form(
+    tx: &Transaction<'_>,
+    source: Option<&crate::vacancy_assessment::EvidenceSource>,
+    attempt: &str,
+) -> Result<Job> {
+    store::ensure_history(tx)?;
+    let reserved = tx
+        .query_row(
+            "SELECT posting_key,url_key FROM submission_sources WHERE attempt=?1",
+            [attempt],
+            |row| {
+                Ok(Job {
+                    posting: row.get(0)?,
+                    url: row.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    if let Some(job) = reserved {
+        return Ok(job);
+    }
+    let source = source.ok_or_else(unavailable)?;
+    let job = Job {
+        posting: super::tools::posting_identity(source)?,
+        url: owned_publication(source).as_deref().and_then(url_key),
+    };
+    insert_reservation(
+        tx,
+        &job.posting,
+        job.url.as_deref(),
+        attempt,
+        &source.goal_id,
+        "portal",
+    )?;
+    Ok(job)
+}
+
+/// The person did not submit this filled form, and Kareero did not either.
+pub(super) fn release_form(tx: &Transaction<'_>, attempt: &str) -> Result<()> {
+    store::ensure_history(tx)?;
+    tx.execute(
+        "DELETE FROM submission_sources WHERE attempt=?1 AND channel='portal' AND settled=0",
+        [attempt],
+    )?;
+    Ok(())
 }
 
 pub(super) fn settle_mail(tx: &Transaction<'_>, attempt: &str, sent: bool) -> Result<()> {

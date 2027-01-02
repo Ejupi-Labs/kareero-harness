@@ -2,7 +2,7 @@ import { mountCvLayoutComparison } from './campaign-cv-layout-editor';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { markCvWordingOpener, watchCvDecisionKeys } from './campaign-cv-decision-key';
 import { isSectionInsertion, restoredPosition, sameSection, sectionParagraphs, withoutSection, type LocalOmission } from './campaign-cv-section-membership';
-import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
+import { changesMembership, fitOrderCheck, keepSectionReaderVisible, revealSectionSaveHint, sectionRecovery, passedDetailsChange, watchSaveRead, type PendingOrder } from './campaign-cv-section-recovery';
 import { compareSections, type SectionComparison } from './campaign-cv-section-comparison';
 import { provesReapplication, supersededOrder } from './campaign-cv-order-choice';
 import type { MaterialOperation, MaterialReview } from './campaign-reviewed-material';
@@ -19,11 +19,13 @@ import type { StatusPublication } from './workspace-controls';
 import { focusWorkspaceControl, revealWorkspaceControl } from './workspace-focus';
 import { attachSectionDrag } from './campaign-cv-section-drag';
 import { createCvOrderFeedback, type CvOrderOutcome, type PublishOrderResult } from './campaign-cv-order-feedback';
+import { documentLines, isLaterVersion, laterVersionWords } from './document-lines';
 import {
   exactOperation, sameValue, sameOrder, sameGroups, validDraftSaveHistory, validDraftView, validOrder, validOrderCheck, validOrderPage, validOrderSave,
   type DraftView, type CvDraftService, type CvDraftWorkspace, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory, type OrderCheck,
   type LocalMove, type LocalOrderIntent, type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
 } from './campaign-cv-draft';
+import { createContactNotices, type ContactAccess } from './document-contact-notices';
 
 type Options = {
   initial: DraftView;
@@ -31,6 +33,7 @@ type Options = {
   service: CvDraftService;
   receipts?: SavedCvReceipts;
   onGraphicalHistory?: (file: GraphicalFileReference) => void;
+  contactDetails?: ContactAccess;
   onBack: () => void;
   backLabel?: string;
   earlierFile?: SavedDocument;
@@ -46,6 +49,12 @@ type Options = {
   documentIsValid: (value: SavedDocument, review: MaterialReview) => boolean;
 };
 
+/** Why a change of contact details was refused before it was recorded. */
+const contactStageRefusals: Record<string, string> = {
+  contact_details_changed: 'Your saved contact details changed again, so the CV was not changed. Check them and choose Use my new contact details again.',
+  contact_details_unreadable: 'Kareero could not read your contact details, so the CV was not changed.',
+  too_long_with_contact_details: 'This CV is too long with your new contact details, so it was not changed. Shorten your contact details in Career profile, or leave out a section, then try again.',
+};
 type ReadReflow = { keepVisible?: boolean; waitingCheck?: OrderRequest };
 type SaveControlIdentity = Pick<OrderRequest, 'binding' | 'parent' | 'order'> & { generation: number };
 type OrdinarySaveEntry = { trigger: HTMLButtonElement; section: HTMLElement; request: OrderRequest; parent: OrderRevision; generation: number };
@@ -132,7 +141,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
   const first = retainedSaves[0];
   const firstPending = first && recovery.pending.get(first.request.requestId);
-  let pending: PendingOrder | null = inconsistent ? null : (firstPending && !recovery.choseOrder(firstPending, view) ? firstPending : null) ??
+  let pending: PendingOrder | null = inconsistent ? null
+    : (firstPending && !recovery.choseOrder(firstPending, view) && !passedDetailsChange(firstPending.request, view) ? firstPending : null) ??
     Array.from(recovery.pending.values()).find(item => changesMembership(item.request.intent)) ?? null;
   if (pending && exactOperation(view.head.operation, pending.request.parent)) order = [...pending.request.order];
   function localPendingOmission(request: OrderRequest): LocalOmission | undefined {
@@ -244,6 +254,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   // older request changes the question but cannot erase that observation.
   const observedHeads = new Map<number, OrderRevision>();
   let message = pending ? changesMembership(pending.request.intent) ? 'Section save unconfirmed.'
+    : pending.request.intent.kind === 'use_details' ? 'A change of contact details is unconfirmed. Check this save to recover its result.'
     : 'An order save is unconfirmed. Check this save to recover its result.' : filePending ? fileFeedback : '';
   let summaryMessage: string | undefined;
   let wordingResult: { target: ParagraphTarget; alreadyAnnounced: boolean } | undefined;
@@ -407,6 +418,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     if (intent.kind === 'reorder') return sameGroups(parent.order, next) &&
       (!view.head.sectionMembershipDigest || !!parent.sectionMembershipDigest);
+    // New contact details keep the saved order.
+    if (intent.kind === 'use_details') return exactOperation(parent.operation, view.head.operation) &&
+      sameOrder(parent.order, next);
+    if (!changesMembership(intent)) return false;
     const target = intent.target;
     return parent.order.some(ref => sameSection(ref, target)) && sameOrder(withoutSection(parent.order, target), next)
       && (next.length > 0 || !!view.review.draft.request.narrative);
@@ -429,11 +444,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const current = savedFile ? { ...view.review, state: 'saved' as const, document: savedFile } : view.review;
     return options.receipts?.agreesForComparison(current) !== false;
   }
+  /** The revision at which a wording save was found which can still be saved. */
+  let wordingWaiting: OrderRevision['operation'] | undefined;
+  let readingWording = false;
   function comparisonHold() {
     if (retainedFilePending || retainedRead)
       return 'Check the earlier file save before comparing layouts. Find the confirmed receipt in Document review history.';
-    if (pending || filePending || unsettledHeadReceipt || recovery.heldOrders(view).length)
-      return 'Check the earlier save before comparing layouts.';
+    // A request whose parent is no longer the saved revision can never be saved,
+    // so the layouts are not held for it.
+    const waiting = [...pending ? [pending] : [], ...recovery.heldOrders(view)]
+      .some(item => exactOperation(view.head.operation, item.request.parent));
+    if (waiting || filePending || unsettledHeadReceipt) return 'Check the earlier save before comparing layouts.';
+    if (wordingWaiting && exactOperation(view.head.operation, wordingWaiting))
+      return 'Check saved CV wording before comparing layouts.';
     if (!originalFileAgrees())
       return 'Recheck the file in Document review history before comparing layouts.';
     // A cold read can still describe a pending claim after Check has recovered
@@ -446,13 +469,36 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       return 'Refresh the saved CV draft before comparing layouts.';
     if (nextSave || readingSaves) return 'Finish checking the CV saves before comparing layouts.';
     if (dirty() || omission || restoration || readingOverLocalMoves) return 'Save or undo your section changes to compare the saved revision.';
-    if (editsHeld() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
+    if (workingOnCv() || reviewingFile || checkingFromContinue) return 'Finish the current check before comparing layouts.';
     return '';
   }
   function compareLayouts(opener: HTMLButtonElement, update: () => void) {
     const original = mountedSection, preview = service.previewLayout;
     if (!original || !preview || layoutVisit || !original.contains(opener)) return;
     if (comparisonHold()) { update(); return; }
+    if (!service.wording) { openLayouts(original, preview, opener); return; }
+    if (readingWording) return;
+    // A wording save which can still be saved holds the layouts back, and only
+    // the draft's latest one can be in that state.
+    readingWording = true;
+    const revision = view, focused = doc.activeElement;
+    void service.wording.latest(binding).then(reply => reply.ok ? reply.value : null, () => null).then(latest => {
+      readingWording = false;
+      // Nothing opens over whatever the person has moved on to.
+      if (disposed || view !== revision || wordingEditor || mountedSection !== original || !opener.isConnected ||
+          doc.activeElement !== focused) return;
+      if (latest?.outcome.state === 'pending' && exactOperation(view.head.operation, latest.wording.request.parent)) {
+        wordingWaiting = latest.wording.request.parent;
+        update();
+        options.announce?.(comparisonHold());
+        return;
+      }
+      if (!comparisonHold()) openLayouts(original, preview, opener);
+      else update();
+    });
+  }
+  function openLayouts(original: HTMLElement, preview: NonNullable<CvDraftService['previewLayout']>, opener: HTMLButtonElement) {
+    if (layoutVisit || !original.contains(opener)) return;
     const position = captureDocumentScroll(doc);
     const revision = view;
     original.hidden = true;
@@ -491,8 +537,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return !!neighbor && (!restoration || sameSection(order[index], restoration) || sameSection(neighbor, restoration));
   }
   const dirty = () => !sameOrder(order, view.head.order);
-  const editsHeld = () => busy || checkingRestoreSources || !!pending || recovery.holdsEdits() ||
+  const contactNotices = createContactNotices({
+    access: options.contactDetails,
+    mark: (control, name) => { control.dataset.cvFocus = name; },
+    active: () => !disposed,
+  });
+  const workingOnCv = () => busy || checkingRestoreSources ||
     confirming || refreshRequired || !!filePending || !!wordingEditor || !!layoutVisit;
+  const editsHeld = () => workingOnCv() || !!pending || recovery.holdsEdits();
   const membershipHeld = () => conflictingHistory || !!nextSave || recovery.heldOrders(view).length > 0;
   // The ordinary submission outlives its announcement and reader. The
   // operation, ordered references and admitted digest identify it throughout.
@@ -518,9 +570,27 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     recovery.heldOrders(view).length === 1 && !!sectionComparison?.proposal;
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
   const selectedSave = () => pending?.request.requestId ?? checkedReceipt?.request.requestId;
+  const retainedWords = (request: OrderRequest) => request.intent.kind === 'use_details'
+    ? 'Your change of contact details is retained.' : 'Your intended order is retained.';
+  const checkingWords = (request: OrderRequest) => request.intent.kind === 'use_details'
+    ? 'Checking the change of contact details…' : 'Checking the saved order…';
+  const passedWords = 'The CV was saved again after this change of contact details, so it holds no other change back.';
+  // A change of contact details which the CV has passed can never be saved, so
+  // the page lets go of it as soon as it knows, whether or not a check answers.
+  function releasePassedChange(operation: PendingOrder | null) {
+    if (!operation || pending !== operation || !passedDetailsChange(operation.request, view)) return false;
+    pending = null; advisory = null; readingOverLocalMoves = false;
+    return true;
+  }
   const selectingHeld = () => busy || checkingRestoreSources || confirming || !!filePending || (pending ? !pending.digest && !changesMembership(pending.request.intent) : dirty());
 
   function saveStatus(save: OrderSave) {
+    if (save.request.intent.kind === 'use_details') switch (save.outcome.state) {
+      case 'pending': return 'Pending change of contact details';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal} with changed contact details`;
+      case 'unchanged': return `Contact details unchanged at revision ${save.outcome.revision.ordinal}`;
+      case 'refused': return 'Change of contact details refused';
+    }
     switch (save.outcome.state) {
       case 'pending': return recovery.kept(save, view) ? 'Earlier proposal · kept saved CV' : 'Pending order';
       case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
@@ -781,6 +851,23 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), () => busy));
     }
 
+    // The name and details open the CV, ahead of its text.
+    const documentContact = documentLines(view.review.draft).filter(line => line.provenance.kind === 'contact_details');
+    documentContact.forEach((line, index) => {
+      const fixed = text('p', line.text);
+      fixed.className = 'profile-text'; fixed.dir = 'auto'; fixed.dataset.cvParagraph = `contact-${index + 1}`;
+      section.append(fixed);
+    });
+    if (documentContact.length) section.append(text('small', 'Your contact details', 'source-contact'));
+    section.append(contactNotices.node(doc, {
+      key: view.head.operation.operationId, draft: view.review.draft,
+      remedy: 'Save or undo your unfinished change to use them.',
+      useNew: {
+        held: () => editsHeld() || dirty() || !!omission || !!restoration,
+        unfinished: () => dirty() || !!omission || !!restoration,
+        run: block => void start(view.head.order, view.head, { kind: 'use_details', contactDetails: block }, 'contact-use'),
+      },
+    }));
     let narrativeOccurrence = 0;
     for (const paragraph of view.review.draft.paragraphs) {
       if (paragraph.provenance.kind !== 'narrative') continue;
@@ -1075,7 +1162,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const recoveryLabel = ({ intent, requestId }: OrderRequest) => {
       const name = changesMembership(intent)
         ? (intent.kind === 'omit_section' ? 'Omission' : 'Restoration') + ' · ' + sourceCue(intent.target)
-        : intent.kind === 'restore' ? 'Previous order' : 'Section order';
+        : intent.kind === 'restore' ? 'Previous order' : intent.kind === 'use_details' ? 'Contact details' : 'Section order';
       return name + ' · Save ' + requestId;
     };
     const saveActions = doc.createElement('div'); saveActions.className = 'campaign-cv-actions';
@@ -1305,8 +1392,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         if (fileScope) {
           const preview = doc.createElement('div');
           preview.dataset.cvFilePreview = '';
-          fileReview.draft.paragraphs.forEach(({ text: words }, index) => {
+          documentLines(fileReview.draft).forEach(({ text: words, provenance }, index) => {
             const line = text('p', words, `file-line-${index}`); line.className = 'profile-text'; preview.append(line);
+            if (provenance.kind === 'contact_details') line.dir = 'auto';
           });
           const scope = text('p', fileScope, 'file-scope');
           scope.id = 'campaign-cv-file-scope';
@@ -1671,8 +1759,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return `edit-wording-${target.factId}-${target.factRevision}-${target.emittedOrdinal}`;
   }
 
+  /** The last read of the saved draft was refused because only a newer version reads it. */
+  let headNeedsLaterVersion = false;
   async function readHead(lastKnown: DraftView) {
     const result = await service.read(binding.scope.context, binding.draftId);
+    headNeedsLaterVersion = !result.ok && isLaterVersion(result.reason);
     if (disposed || !result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding)
         || !exactOperation(result.value.root, lastKnown.root) || result.value.requests.saves.some(save => !matchesConfirmedSave(save))) return null;
     const current = result.value;
@@ -1724,6 +1815,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     retirePage();
     retireRetainedRead();
     drag?.dispose(); drag = undefined;
+    // The person settles it there, so the next comparison reads it again.
+    wordingWaiting = undefined;
     const editing = doc.createElement('div');
     editing.className = 'campaign-cv-wording-host';
     const original = mountedSection;
@@ -1842,12 +1935,20 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     previewOmissionUndo = false;
     advisory = null; sectionComparison = undefined; orderComparison = undefined;
+    if (outstanding && passedDetailsChange(save.request, view)) {
+      pending = null; checkedReceipt = null;
+      if (!readingOverLocalMoves) order = [...view.head.order];
+      sayCheck(`${passedWords} Check this save to recover its result.`);
+      render('recover-save-' + save.request.requestId, `select-${save.request.requestId}`);
+      return;
+    }
     if (outstanding) {
       pending = recovery.pending.get(save.request.requestId) ?? null;
       if (!pending) return;
       checkedReceipt = null;
       if (!readingOverLocalMoves) order = [...(exactOperation(view.head.operation, save.request.parent) ? save.request.order : view.head.order)];
-      sayCheck('Pending order selected. Check this save to recover its result.');
+      sayCheck(`Pending ${pending.request.intent.kind === 'use_details' ? 'change of contact details' : 'order'} selected. ` +
+        'Check this save to recover its result.');
     } else {
       pending = null;
       checkedReceipt = save;
@@ -1894,7 +1995,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       retainedSaves.push(...page.saves.map(reconcileSave));
       nextSave = page.nextBefore;
       if (previousMessage === operationMessage) pageMessage = 'Older CV saves are ready to review.';
-    } else pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
+    } else pageMessage = !response.ok && isLaterVersion(response.reason) ? laterVersionWords
+      : 'Older CV saves are unavailable. Try More CV saves again.';
     if (reveal) options.announce?.(pageMessage);
     const destination = page && reveal ? 'select-' + page.saves[0].request.requestId
       : nextSave ? 'more-saves' : 'saves-heading';
@@ -2206,7 +2308,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const loaded = await reload();
     if (disposed) return;
     busy = false; refreshRequired = !loaded;
-    say(loaded ? `Current draft refreshed. Saved revision ${view.head.ordinal}.` : 'The saved draft is unavailable. Try refreshing again.');
+    if (loaded) releasePassedChange(pending);
+    say(loaded ? `Current draft refreshed. Saved revision ${view.head.ordinal}.`
+      : headNeedsLaterVersion ? laterVersionWords : 'The saved draft is unavailable. Try refreshing again.');
     render(loaded ? 'result' : origin, origin);
   }
 
@@ -2314,6 +2418,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       pending = null; advisory = null; busy = false;
       checkedReceipt = keepCheck ? result : null;
       reportOrder(refreshRequired ? 'The save was refused. Refresh the saved CV draft to review your change.'
+        : result.request.intent.kind === 'use_details' ? 'The change of contact details was refused. Review the saved draft and try again.'
         : 'The order was refused. Review the saved draft and try again.', { outcome: 'save_refused' },
         paint, publish);
       return;
@@ -2340,7 +2445,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (!loaded) unsettledHeadReceipt = outcome.revision;
       pending = null;
       checkedReceipt = keepCheck ? result : null;
-      const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
+      const receipt = outcome.state === 'unchanged'
+        ? result.request.intent.kind === 'use_details' ? 'Contact details unchanged.' : 'Order unchanged.'
+        : `Saved revision ${outcome.revision.ordinal}${result.request.intent.kind === 'use_details' ? ' with changed contact details' : ''}.`;
       const newer = loaded && view.head.ordinal > outcome.revision.ordinal;
       steadyOrder = canKeepOrderPosition();
       if (steadyOrder && submission && !conflictingHistory &&
@@ -2381,7 +2488,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   async function checkTerminal(save: OrderSave) {
     if (busy) return;
     const publish = save.request.intent.kind === 'reorder' ? feedback.begin() : undefined;
-    busy = true; orderProgress = sayCheck('Checking the saved order…'); render();
+    busy = true; orderProgress = sayCheck(checkingWords(save.request)); render();
     watchSectionSave('order-check', save);
     const response = await service.check({ binding, requestId: save.request.requestId });
     if (disposed) return;
@@ -2406,6 +2513,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     sayCheck(sameValue(result?.save?.outcome, save.outcome) ? `${saveStatus(save)}.`
       : result?.observation === 'unobserved' ? 'No record was found for this exact save. Check again.'
+        : !response.ok && isLaterVersion(response.reason) ? laterVersionWords
         : 'The recorded result could not be read. Check this save again.', owned);
     render(undefined, undefined, false, owned ? undefined : 'preserve');
   }
@@ -2444,7 +2552,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     advisory = null; orderComparison = undefined; order = [...next]; checkedReceipt = null; busy = true;
     const recoveryFocus = intent.kind === 'omit_section' || intent.kind === 'restore_section' || origin === 'confirm-restore' || origin === 'reapply' ? 'order-check' : origin;
     const publish = feedback.begin();
-    orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…' : 'Saving order…');
+    orderProgress = sayCheck(intent.kind === 'restore_section' ? 'Saving restoration…' : intent.kind === 'omit_section' ? 'Saving omission…'
+      : intent.kind === 'use_details' ? 'Saving your contact details to the CV…' : 'Saving order…');
     if (origin === 'order-save' && intent.kind === 'reorder') {
       ordinaryOrderCue = { state: 'saving', request: structuredClone(request), root: structuredClone(view.root),
         parent: structuredClone(parent), operation: pending };
@@ -2454,12 +2563,26 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     watchSectionSave(recoveryFocus, undefined, reapplyingOrder);
     const result = await service.stage(request);
     if (disposed) return;
+    const contactRefusal = !result.ok && intent.kind === 'use_details' && Object.hasOwn(contactStageRefusals, result.reason)
+      ? contactStageRefusals[result.reason] : undefined;
+    if (contactRefusal) {
+      // Refused before anything was recorded, so there is no save to check.
+      recovery.pending.delete(request.requestId);
+      await finishSectionRead();
+      if (disposed) return;
+      pending = null; advisory = null; busy = false;
+      contactNotices.refresh();
+      reportOrder(contactRefusal, { outcome: 'save_refused' },
+        () => renderOrderResult('result', recoveryFocus, request), publish);
+      return;
+    }
     if (!result.ok || !validOrderSave(result.value, binding, request) || !matchesOrderParent(result.value)) {
       if (!result.ok && result.reason === 'stale_evidence' && changesMembership(intent)) pending.declined = true;
       await finishSectionRead();
       if (disposed) return;
       busy = false;
-      const text = intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
+      const text = !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+        : intent.kind === 'restore_section' && !result.ok && ['stale_evidence', 'review_unavailable'].includes(result.reason)
         ? 'Original source could not be verified. Your restoration is retained. Check this save before continuing.'
         : 'The order save is unconfirmed. Check this save before continuing.';
       reportOrder(text, { outcome: 'save_unconfirmed' }, () => renderOrderResult('order-check', recoveryFocus, request, reapplyingOrder), publish);
@@ -2525,9 +2648,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     await finishSectionRead();
     if (disposed) return;
     busy = false; advisory = null;
-    const text = receipt ? 'This order save is pending. Check this save before continuing.'
+    const named = request.intent.kind === 'use_details' ? 'change of contact details' : 'order save';
+    const text = receipt ? `This ${named} is pending. Check this save before continuing.`
+      : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
       : !result.ok && result.reason === 'stale_evidence'
-        ? 'Source evidence changed. Your intended order is retained.' : 'The order save is unconfirmed. Check this save before continuing.';
+        ? `Source evidence changed. ${retainedWords(request)}`
+        : `The ${named} is unconfirmed. Check this save before continuing.`;
     reportOrder(text, { outcome: receipt ? 'save_pending' : 'save_unconfirmed' }, () => renderOrderResult('order-check', origin, request, reapplyingOrder), publish);
   }
 
@@ -2747,7 +2873,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     // A stale parent continues the same order decision. Keep its progress
     // publication and the control that owns the reading checkpoint.
     if (origin !== 'order-save' && !reapplyingOrder && feedback.current() && orderProgress?.current() !== false) {
-      orderProgress = sayCheck('Checking the saved order…');
+      orderProgress = sayCheck(checkingWords(operation.request));
       if (source) {
         orderDecisionDestination = 'order-check';
         render('order-check', source, false, 'preserve', undefined, { waitingCheck: operation.request });
@@ -2776,7 +2902,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
       const winner = conflict();
       outcome = winner ? 'save_superseded' : 'save_pending';
-      if (winner) {
+      if (winner && request.intent.kind === 'use_details') {
+        // It can never be saved now, so it stops holding this editor and the current CV takes its place.
+        const loaded = await reload(winner);
+        if (disposed) return;
+        refreshRequired = !loaded;
+        pending = null; advisory = null; readingOverLocalMoves = false;
+        message = 'The CV was saved again before this change of contact details, so the change can no longer be saved.' +
+          (loaded ? '' : ' Refresh the saved CV draft to go on.');
+      } else if (winner) {
         if (changesMembership(request.intent) && advisory) {
           sectionComparison = await compareWinner(operation, advisory, measured);
           if (disposed) return;
@@ -2809,12 +2943,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         ? 'This section save is unconfirmed. Refresh the saved CV draft or check again.'
         : 'This save is pending. Check the unconfirmed section change first.';
       else if (advisory?.head && advisory.evidence === 'current') message = 'This save is pending. You can continue it.';
-      else if (advisory?.evidence === 'stale_evidence') message = 'This save is pending. Source evidence changed. Your intended order is retained.';
-      else message = 'This save is pending. Current evidence is unavailable. Your intended order is retained.';
-    } else if (checked?.observation === 'unobserved') {
-      message = changesMembership(operation.request.intent) ? await noAdmission(operation)
-        : 'No record was found for this exact save. Your intended order is retained. Check again.';
-    } else message = 'This save could not be read. Your intended order is retained. Check again.';
+      else if (advisory?.evidence === 'stale_evidence') message = `This save is pending. Source evidence changed. ${retainedWords(request)}`;
+      else message = `This save is pending. Current evidence is unavailable. ${retainedWords(request)}`;
+    } else {
+      const unobserved = checked?.observation === 'unobserved';
+      const later = !result.ok && isLaterVersion(result.reason);
+      const found = later ? laterVersionWords
+        : unobserved ? 'No record was found for this exact save.' : 'This save could not be read.';
+      if (releasePassedChange(operation)) message = `${found} ${passedWords}`;
+      else if (later) message = laterVersionWords;
+      else if (unobserved && changesMembership(request.intent)) message = await noAdmission(operation);
+      else message = `${found} ${retainedWords(request)} Check again.`;
+    }
     await finishSectionRead();
     if (disposed) return;
     if (orderComparison?.ready && pending === operation) renew?.();
@@ -2864,6 +3004,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function fileRefused(reason: string, saving = false) {
+    if (isLaterVersion(reason)) return laterVersionWords;
     if (reason === 'stale_parent') return saving
       ? 'The saved CV changed before this file could be saved. Refresh the draft to review its current file.'
       : 'The saved CV changed. Refresh the draft to review its current file.';
@@ -3021,7 +3162,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         return;
       }
     }
-    retainedFileFeedback = exact && reply?.document === null && reply.origin === null
+    retainedFileFeedback = !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+      : exact && reply?.document === null && reply.origin === null
       ? 'No saved file was confirmed. You can check it again.'
       : 'This file save could not be checked. You can check it again.';
     quietFileResult = true;
@@ -3099,7 +3241,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       say(refused);
       render('refresh', 'file-check', false, preserve);
     } else {
-      const message = action === 'save' ? unconfirmedFile : 'This file save is unconfirmed. You can check it again.';
+      const message = action === 'save' ? unconfirmedFile
+        : !result.ok && isLaterVersion(result.reason) ? laterVersionWords
+        : 'This file save is unconfirmed. You can check it again.';
       if (preserve || fileProgress?.current?.() === false) {
         fileFeedback = message;
         record(message);
@@ -3126,6 +3270,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       fileProgress?.retire?.(); fileProgress = undefined;
       drag?.dispose(); drag = undefined;
       removeFinishedCheck?.();
+      contactNotices.dispose();
       pendingReviewCleanup?.abort();
       deferredRestore?.abort();
       deferredFile?.abort(); fileReader?.dispose(); fileReader = undefined; filePointer.dispose();

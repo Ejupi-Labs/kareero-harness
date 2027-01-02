@@ -73,14 +73,14 @@ fn assert_held(result: Eligibility) {
 
 // Ordinary broad test runs omit the special fixture. Exact isolated runs must
 // preserve this entry marker (using --show-output), otherwise they are unproved.
-fn fixture() -> Option<(PathBuf, PathBuf)> {
-    let paths = isolated_application_paths()?;
+fn fixture() -> (PathBuf, PathBuf) {
+    let paths = isolated_application_paths();
     assert_eq!(
         fs::read(paths.0.join("old-saved-item")).unwrap().as_slice(),
         b"synthetic existing saved item"
     );
     eprintln!("WRITING_CURRENT_PERSON_FIXTURE_ENTERED");
-    Some(paths)
+    paths
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -182,10 +182,9 @@ fn assert_unchanged(config: &Path, location: &Path, expected: Eligibility) {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn first_settled_original_is_eligible_without_reading_writing_contents() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let owner = ApplicantSetupReviews::default();
     let (_, proposal) = begin_named_window(&owner, &location, &config);
     assert!(matches!(
@@ -208,45 +207,40 @@ fn first_settled_original_is_eligible_without_reading_writing_contents() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn independently_settled_original_is_eligible_after_cold_reopening() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     assert_unchanged(&config, &location, Eligibility::Eligible);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn absent_original_is_held_without_bootstrap() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     assert_unchanged(&config, &location, Eligibility::Unavailable);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn committed_but_unpublished_original_is_held_without_recovery() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("closed", 82);
     assert_unchanged(&config, &location, Eligibility::Unavailable);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn incomplete_publication_is_held_without_repair() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("renamed", 84);
     assert_unchanged(&config, &location, Eligibility::Unavailable);
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn moved_and_restored_original_during_projection_cannot_release_eligible() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let root = writing_root(&config, &location);
     let moved = root.with_extension("synthetic-moved");
@@ -266,10 +260,9 @@ fn moved_and_restored_original_during_projection_cannot_release_eligible() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn different_workspace_or_busy_original_is_held() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let alternate = location.with_extension("synthetic-alternate");
     fs::create_dir(&alternate).unwrap();
@@ -344,10 +337,9 @@ fn add_distinct_same_name_selection(config: &Path, location: &Path, original: &E
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn historical_original_is_held_when_distinct_same_name_applicant_is_selected() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let (original, _) = original_record(&config);
     add_distinct_same_name_selection(&config, &location, &original);
@@ -361,11 +353,10 @@ fn historical_original_is_held_when_distinct_same_name_applicant_is_selected() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn returning_to_original_with_later_selection_is_held() {
     use rusqlite::params;
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let (original, _) = original_record(&config);
     add_distinct_same_name_selection(&config, &location, &original);
@@ -425,10 +416,9 @@ fn observed_return<T>(callback: impl FnMut(Point) + 'static, run: impl FnOnce() 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn retired_visit_does_not_open_and_existing_return_conflates_held() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     let visit = WritingVisitFixture::new();
     let unavailable = visit.enter();
     let before = snapshot(&config, &location);
@@ -452,10 +442,9 @@ fn retired_visit_does_not_open_and_existing_return_conflates_held() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn completed_old_return_remains_a_success_value_after_retirement() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let visit = WritingVisitFixture::new();
     let token = visit.enter();
@@ -501,10 +490,9 @@ fn completed_old_return_remains_a_success_value_after_retirement() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn stale_leave_and_old_completion_preserve_new_visit_and_page_replacement_stops_open() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let visit = WritingVisitFixture::new();
     let older = visit.enter();
@@ -534,10 +522,9 @@ fn stale_leave_and_old_completion_preserve_new_visit_and_page_replacement_stops_
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn suspension_winning_before_native_opener_never_opens_the_settlement() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let visit = WritingVisitFixture::new();
     let token = visit.enter();
@@ -578,10 +565,9 @@ fn suspension_winning_before_native_opener_never_opens_the_settlement() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn suspension_while_original_custody_is_held_preserves_new_visit_and_cleans_up() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let visit = WritingVisitFixture::new();
     let token = visit.enter();
@@ -635,10 +621,9 @@ fn suspension_while_original_custody_is_held_preserves_new_visit_and_cleans_up()
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn same_named_replacement_writing_root_is_held_without_repair() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let original = writing_root(&config, &location);
     let held = original.with_extension("synthetic-original");
@@ -651,10 +636,9 @@ fn same_named_replacement_writing_root_is_held_without_repair() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn another_config_route_does_not_inherit_the_original() {
-    let Some((location, config)) = fixture() else {
-        return;
-    };
+    let (location, config) = fixture();
     interrupt("complete", 86);
     let alternate = config.with_extension("synthetic-alternate-config");
     fs::create_dir(&alternate).unwrap();

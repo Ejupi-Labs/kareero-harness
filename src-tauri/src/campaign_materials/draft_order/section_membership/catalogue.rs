@@ -1,6 +1,8 @@
 //! Passive attribution for a review whose supporting material is missing.
 use super::*;
-use crate::campaign_materials::draft_order::{ORDER_LIMIT, digest_text, permutation};
+use crate::campaign_materials::draft_order::{
+    ORDER_LIMIT, check_contact_details, digest_text, permutation,
+};
 use crate::campaign_materials::{text, valid_id, valid_language};
 use crate::profile_facts::{ProfileField, validate_uuid};
 use crate::vacancy_assessment::matching::{Eligibility, FactRef};
@@ -125,7 +127,7 @@ impl SectionMembership {
             || revision.authored_wording_digest
                 != material.authored_wording.as_ref().map(key).transpose()?
             || order_for(material) != revision.order
-            || docx(material)? != stored.bytes
+            || !docx_holds(material, &stored.bytes)?
             || ((material.section_membership.is_some() || material.authored_wording.is_some())
                 && stored.save_attempted != has_exact_file_claim(db, *draft_id, operation)?)
         {
@@ -171,7 +173,15 @@ impl SectionMembership {
         {
             return Err(Error::StoreUnavailable);
         }
-        Ok(())
+        let draft = RetainedDraft::by_id(db, *draft_id)?.ok_or(Error::StoreUnavailable)?;
+        let first = supporting_material(db, root)?;
+        check_contact_details(
+            db,
+            &draft,
+            revision,
+            material,
+            first.as_ref().map(|stored| &stored.draft),
+        )
     }
 
     fn supporting_draft(

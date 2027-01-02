@@ -1,3 +1,4 @@
+import { isLaterVersion, type DocumentContactDetails } from './document-lines';
 import { validFinishedFileParagraphs, validLocalLetterProjection, type LocalLetterProjection } from './campaign-local-letter';
 import { sameValue } from './campaign-cv-draft';
 import { validLetterId, validLetterRevision, type LetterRevision } from './campaign-letter-draft';
@@ -5,16 +6,16 @@ import type { MaterialReview, MaterialOperation, MaterialRequest } from './campa
 import type { SavedDocument } from './career-documents';
 import type { Invoke } from './local-goals';
 
-type Contents = { title: string; revision: LetterRevision; facts: MaterialRequest['facts']; narrative: MaterialRequest['narrative']; localLetter?: LocalLetterProjection };
+type Contents = { title: string; revision: LetterRevision; facts: MaterialRequest['facts']; narrative: MaterialRequest['narrative']; localLetter?: LocalLetterProjection; contactDetails?: DocumentContactDetails };
 export type ReviewedLetterFile = {
   input: { anchor: object; revisionId: string }; contents: Contents;
   filename: string; byteLength: number; contentDigest: string; reviewDigest: string;
 };
-type Currentness = { status: 'current'; file: ReviewedLetterFile; canSave: boolean } | { status: 'held'; file: ReviewedLetterFile } | { status: 'earlier'; file: ReviewedLetterFile; current: LetterRevision };
+type Currentness = { status: 'current'; file: ReviewedLetterFile; canSave: boolean } | { status: 'held'; file: ReviewedLetterFile } | { status: 'earlier'; file: ReviewedLetterFile; current: LetterRevision } | { status: 'later_version' };
 export type FileSave = { status: 'saved'; file: ReviewedLetterFile; requestId: string; origin: MaterialOperation; document: SavedDocument }
   | { status: 'pending'; file: ReviewedLetterFile; requestId: string; canFinish: boolean }
   | { status: 'unavailable'; file: ReviewedLetterFile; requestId: string; recorded: SavedDocument | null }
-  | { status: 'held' | 'not_observed' | 'uncertain'; file: ReviewedLetterFile; requestId: string }
+  | { status: 'held' | 'not_observed' | 'uncertain' | 'later_version'; file: ReviewedLetterFile; requestId: string }
   | { status: 'earlier'; file: ReviewedLetterFile; requestId: string; current: LetterRevision };
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -35,7 +36,7 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([call(command, args), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 10_000); })]);
-    } catch { return null; } finally { clearTimeout(timer); }
+    } catch (reason) { return isLaterVersion(reason) ? reason : null; } finally { clearTimeout(timer); }
   }
   function retireReview(reviewId: string) {
     const pending = invoke('retire_campaign_letter_file_review', { reviewId });
@@ -62,6 +63,7 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
     if (firstClaim) presentation = undefined;
     const answer = await invoke(command, grant ? { input, presentation: grant } : { input });
     if (claimingReview) retireIfCurrent(claimingReview);
+    if (isLaterVersion(answer)) return { status: 'later_version', file, requestId };
     if (!object(answer) || !sameValue(answer.file, file) || answer.requestId !== requestId) return null;
     if (answer.status === 'pending') {
       return { status: 'pending', file, requestId, canFinish: command === 'check_campaign_letter_file_save' && answer.canFinish === true };
@@ -100,6 +102,10 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
       const current = !disposed && activeReview === reviewId;
       if (!current) retireReview(reviewId);
       if (disposed) return null;
+      if (isLaterVersion(answer)) {
+        retireIfCurrent(reviewId);
+        return { status: 'later_version' };
+      }
       if (!object(answer) || !object(answer.file)) {
         retireIfCurrent(reviewId);
         return null;
@@ -107,6 +113,7 @@ export function createLetterFileService(call: Invoke, anchor: object, original: 
       const file = answer.file;
       if (!sameValue(file.input, input) || !sameValue(file.contents, { title: original.draft.source.listingTitle, revision,
           facts: original.draft.request.facts, narrative: original.draft.request.narrative,
+          ...(original.draft.contactDetails ? { contactDetails: original.draft.contactDetails } : {}),
           ...(original.localLetter ? { localLetter: original.localLetter } : {}) }) ||
           file.filename !== 'Cover letter.docx' || typeof file.byteLength !== 'number' || !Number.isSafeInteger(file.byteLength) ||
           file.byteLength < 1 || file.byteLength > 512 * 1024 || !digest(file.contentDigest) || !digest(file.reviewDigest)) {

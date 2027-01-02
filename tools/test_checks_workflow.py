@@ -5,12 +5,15 @@ from pathlib import Path
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "check.yml"
+# The job every other job waits for. It belongs to no part and runs only for a push to main.
+FIRST = "already-checked"
 PARTS = {
-    "linux": {"linux-native", "linux-lint", "linux-saved-criteria-count"},
+    "linux": {"linux-native", "linux-tests-needing-their-own-build", "linux-lint", "linux-saved-criteria-count"},
     "windows": {"windows-arm64", "windows-script-tests"},
     "accounts": {"applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},
-    "others": {"linux-installed-applicant", "script-tests", "retained-cv-tests", "ordinary-saved-pages-arm64"},
+    "others": {"linux-installed-applicant", "script-tests", "retained-cv-files", "retained-cv-tests",
+               "ordinary-saved-pages-arm64"},
 }
 
 
@@ -25,9 +28,13 @@ def condition(block):
     return " ".join(found[1].removeprefix(">-").split())
 
 
-def selected(expression, event, part):
-    """Evaluate the few operators these conditions use, for the official repository's own branches."""
-    text = expression
+def selected(expression, event, part, answers=None):
+    """Evaluate the few operators these conditions use, for the official repository's own branches.
+
+    An answer is what an earlier job said. A job which gave none left its output empty.
+    """
+    text = re.sub(r"needs\.([\w-]+)\.outputs\.\w+", lambda found: repr((answers or {}).get(found[1], "")), expression)
+    text = text.replace("!cancelled()", "True").replace("github.ref ==", "'refs/heads/main' ==")
     for name, value in (("github.event.pull_request.head.repo.full_name", "'Ejupi-Labs/kareero-harness'"),
                         ("github.event_name", repr(event)), ("github.repository", "'Ejupi-Labs/kareero-harness'"),
                         ("inputs.part", repr(part)), ("always()", "True"), ("&&", " and "), ("||", " or ")):
@@ -40,8 +47,8 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         self.workflow = WORKFLOW.read_text(encoding="utf-8")
         self.jobs = jobs(self.workflow)
 
-    def chosen(self, event, part):
-        return {name for name, block in self.jobs.items() if selected(condition(block), event, part)}
+    def chosen(self, event, part, answers=None):
+        return {name for name, block in self.jobs.items() if selected(condition(block), event, part, answers)}
 
     def test_the_choice_lists_everything_and_each_part(self):
         options = self.workflow.split("        options:\n", 1)[1].split("\n\n", 1)[0]
@@ -49,19 +56,37 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         self.assertIn("        type: choice\n        default: everything\n", self.workflow)
 
     def test_every_job_belongs_to_one_part(self):
-        self.assertEqual(sorted(self.jobs), sorted(name for names in PARTS.values() for name in names))
+        self.assertEqual(sorted(self.jobs), sorted([FIRST, *(name for names in PARTS.values() for name in names)]))
 
     def test_a_manual_start_runs_the_chosen_part(self):
         for part, names in PARTS.items():
             with self.subTest(part=part):
                 self.assertEqual(self.chosen("workflow_dispatch", part), names)
         for part in ("everything", ""):
-            self.assertEqual(self.chosen("workflow_dispatch", part), set(self.jobs))
+            self.assertEqual(self.chosen("workflow_dispatch", part), set(self.jobs) - {FIRST})
 
     def test_pull_requests_and_pushes_are_not_narrowed(self):
-        self.assertEqual(self.chosen("pull_request", ""), set(self.jobs))
+        self.assertEqual(self.chosen("pull_request", ""), set(self.jobs) - {FIRST})
         # The installed applicant job never ran for a push.
         self.assertEqual(self.chosen("push", ""), set(self.jobs) - {"linux-installed-applicant"})
+
+    def test_only_a_plain_no_leaves_the_retained_cv_tests_out(self):
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                everything = self.chosen(event, "")
+                unneeded = self.chosen(event, "", {"retained-cv-files": "false"})
+                self.assertEqual(everything - unneeded, {"retained-cv-tests"})
+                self.assertEqual(self.chosen(event, "", {"retained-cv-files": "true"}), everything)
+
+    def test_only_a_plain_yes_leaves_out_every_job_of_a_push_to_main(self):
+        everything = self.chosen("push", "")
+        self.assertEqual(self.chosen("push", "", {FIRST: "true"}), {FIRST})
+        self.assertEqual(self.chosen("push", "", {FIRST: "false"}), everything)
+        for name, block in self.jobs.items():
+            if name != FIRST:
+                self.assertRegex(block, rf"(?m)^    needs: (?:{FIRST}|\[{FIRST}, [\w-]+\])\n", name)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", self.jobs[FIRST])
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", self.jobs[FIRST])
 
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]

@@ -5,6 +5,7 @@ import { matches, type CvLayoutPreview } from './campaign-cv-layout';
 import type { PhotoDecision } from './native-cv-photo';
 import type { SavedDocument } from './career-documents';
 import { distinctGeneratedVersion } from './campaign-material-document';
+import { equalColumnsWords, isLaterVersion, laterVersionWords } from './document-lines';
 
 export type GraphicalFileReference = { goalId: string; requestId: string; reviewDigest: string | null };
 type Options = {
@@ -236,7 +237,14 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
         notice.textContent = 'The saved CV or its sources changed. Return to the CV and refresh before reviewing.';
         return;
       }
+      if (which === 'review' && !result.ok && result.reason === 'equal_columns_only') {
+        available(null);
+        notice.textContent = equalColumnsWords;
+        return;
+      }
       unresolved(writing);
+      // The same controls stay: a newer version finds this request.
+      if (!result.ok && isLaterVersion(result.reason)) notice.textContent = laterVersionWords;
     } catch {
       // Keep native details and local paths outside the workspace.
       if (owns()) unresolved(writing);

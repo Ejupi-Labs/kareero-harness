@@ -33,8 +33,32 @@ permissions:
   contents: read
 
 jobs:
+  already-checked:
+    name: Ask whether this tree already passed
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      already_checked: ${{ steps.ask.outputs.already_checked }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Ask whether a pull request run proved this tree
+        id: ask
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/tree_already_checked.py >> "$GITHUB_OUTPUT"
+
   linux-native:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -85,8 +109,55 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
+  linux-tests-needing-their-own-build:
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libdbus-1-dev libssl-dev openssl
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Check the saved budget ledger with the two SQLite builds it needs
+        run: |
+          set -euo pipefail
+          ledger=(cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --lib -- --ignored --exact)
+          LIBSQLITE3_FLAGS="-DSQLITE_ENABLE_FILESTAT -DSQLITE_ENABLE_WALSTAT" "${ledger[@]}" \
+            budget_file::linux::tests::qualified_read_binds_sqlites_actual_ledger_and_refuses_another_live_connection \
+            budget_file::linux::tests::qualified_journal_observation_joins_the_live_rollback_file_and_holds_passive_read \
+            budget_file::linux::tests::a_read_losing_private_directory_custody_withholds_its_computed_result |
+            tee "$RUNNER_TEMP/with-filestat.log"
+          grep -q 'test result: ok. 3 passed' "$RUNNER_TEMP/with-filestat.log"
+          "${ledger[@]}" \
+            budget_file::linux::tests::a_build_without_the_actual_file_control_keeps_existing_private_data_untouched |
+            tee "$RUNNER_TEMP/without-filestat.log"
+          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/without-filestat.log"
+      - name: Check the first write over TLS with a certificate made for this run
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+            -addext subjectAltName=DNS:localhost -addext extendedKeyUsage=serverAuth \
+            -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/certificate.pem"
+          KAREERO_TLS_FIXTURE_CERTIFICATE="$RUNNER_TEMP/certificate.pem" KAREERO_TLS_FIXTURE_KEY="$RUNNER_TEMP/key.pem" \
+            cargo test --manifest-path src-tauri/Cargo.toml --locked -p provider-connections --lib -- --ignored --exact \
+            gmail_handoff_transport::tests::native_tls_requires_current_custody_at_the_original_first_write |
+            tee "$RUNNER_TEMP/tls.log"
+          grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/tls.log"
+
   linux-lint:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -106,7 +177,10 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --all-targets -- -D warnings
 
   linux-saved-criteria-count:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -178,7 +252,10 @@ jobs:
 
   applicant-account-part:
     name: Applicant account part (${{ matrix.part }})
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     strategy:
@@ -197,6 +274,12 @@ jobs:
             program: protected-employer-discovery
           - part: reinstatement
             program: protected-employer-discovery
+          - part: setup
+            program: ordinary
+          - part: saves
+            program: ordinary
+          - part: enrollment
+            program: ordinary
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:
@@ -286,8 +369,10 @@ jobs:
 
   applicant-account:
     name: Reopen saved assessments as a fresh Linux applicant
-    needs: applicant-account-part
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
+    needs: [already-checked, applicant-account-part]
+    if: >-
+      always() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -297,11 +382,13 @@ jobs:
         run: test "$PARTS_RESULT" = success
 
   linux-installed-applicant:
+    needs: already-checked
     if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others') &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-26.04
     timeout-minutes: 65
     env:
@@ -352,7 +439,10 @@ jobs:
           bash tests/desktop-distribution/run_installed_applicant.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
 
   windows-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
@@ -385,7 +475,10 @@ jobs:
 
   every-test-is-run:
     name: Every test file is run or listed
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -395,7 +488,10 @@ jobs:
       - run: python3 -B tests/check_every_test_is_run.py
 
   interface-tests-linux:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -410,7 +506,10 @@ jobs:
       - run: npm test
 
   script-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -431,22 +530,56 @@ jobs:
       - run: python3 -B tests/linux-desktop/ordinary-receipt.seam.py
       - run: node --test tests/linux-desktop/capability-close.seam.mjs tests/linux-desktop/display-checks/index.seam.mjs
 
-  retained-cv-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+  retained-cv-files:
+    name: Choose the retained CV tests
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.choose.outputs.needed }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Ask whether the change touches the retained CV tests
+        id: choose
+        env:
+          # The base of a pull request's merge, or what a branch held before a push.
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \
+            --job .github/workflows/check.yml:retained-cv-tests tests/retained-cv >> "$GITHUB_OUTPUT"
+
+  retained-cv-tests:
+    needs: [already-checked, retained-cv-files]
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      needs.retained-cv-files.outputs.needed != 'false' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      # Only this folder: a test which reads anything else of the repository fails here.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: /tests/retained-cv/
+          sparse-checkout-cone-mode: false
       - name: Install the PDF readers
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils
-      - run: python3 -B -m unittest discover -s tests/retained-cv -p 'test_*.py' -v
+      - run: python3 -B tests/retained-cv/run_in_processes.py -s tests/retained-cv -p 'test_*.py' -v
 
   windows-script-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
@@ -461,7 +594,10 @@ jobs:
         shell: pwsh
 
   ordinary-saved-pages-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 50
     env:

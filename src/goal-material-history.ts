@@ -1,4 +1,5 @@
 import { localDirectionSource } from './campaign-local-letter';
+import { documentLines, isLaterVersion, laterVersionWords } from './document-lines';
 import type { WritingPreferenceAdapter } from './writing-preference-view-contract';
 import { createLetterRecovery } from './campaign-letter-recovery';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
@@ -13,9 +14,10 @@ import { createSavedCvPairs } from './saved-cv-pair';
 import { attachSavedCvPair } from './saved-cv-pair-view';
 import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
+import type { ContactAccess } from './document-contact-notices';
 import './goal-graphical-history.css';
 import { paintHistoryChoice, referenceCues, shortJobTitle } from './history-choice';
-import { laterVersionWords, unreadableReviewWords, type UnreadableReview } from './unreadable-review';
+import { laterVersionWords as laterReviewWords, unreadableReviewWords, type UnreadableReview } from './unreadable-review';
 import { bindingForReview, exactOperation, sameGroups, sameOrder, sameValue, validDraftView, validOrderCheck, validOrderPage, type CvDraftWorkspace, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 import { observeReviewText } from './review-text-interaction';
 import { captureDocumentScroll } from './document-recovery-feedback';
@@ -43,7 +45,8 @@ export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean }
 export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
   announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
-  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter };
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter;
+  contactDetails?: ContactAccess };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
   initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {},
   focusOnMount = false) {
@@ -622,6 +625,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
         appStatus: draftOptions.appStatus, appStatusPublication: draftOptions.appStatusPublication,
         workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
+        contactDetails: draftOptions.contactDetails,
         reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
         async readEarlierSection(operation) {
           const page = await readMaterialPage(call, goalId, null, operation.operationId);
@@ -681,8 +685,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         async (binding, active) => {
           const saved = await readCurrentDraft(owner, binding, active);
           if (!saved || !saved.current() || !saved.reading.unchanged()) return;
-          return structuredClone({ head: saved.view.head, approved: saved.review.draft.paragraphs,
-            current: saved.view.review.draft.paragraphs });
+          return structuredClone({ head: saved.view.head, approved: documentLines(saved.review.draft),
+            current: documentLines(saved.view.review.draft) });
         }, draftOptions.readSavedPages);
       cvDetail.receipt = control;
       controls.append(control.panel);
@@ -961,7 +965,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (cvDetail && !rows.has(cvDetail.id)) holdFile(cvDetail.id);
     }
     updateComparison();
-    catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
+    catalogMessage.textContent = result.outcome === 'unavailable' && result.later ? laterVersionWords
+      : before ? 'Older document reviews are unavailable. Try More reviews again.'
       : 'Document review history is unavailable. You can refresh to try again.';
     if (cvDetail && !selection && position.unchanged()) revealSavedCvControl(refresh);
   }
@@ -1031,14 +1036,17 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       review: structuredClone(file), call, workspace: draftOptions.workspace, active,
       announce: draftOptions.announce, appStatus: draftOptions.appStatus,
       appStatusPublication: draftOptions.appStatusPublication, correctSource: draftOptions.correctSource,
+      contactDetails: draftOptions.contactDetails,
       onBack: () => returnToHistory(),
       onGraphicalHistory: returnToHistory,
     }).catch(() => null);
-    if (!opened || !current()) {
-      opened?.dispose(); target.remove();
+    if (!opened || opened === 'later' || !current()) {
+      if (opened && opened !== 'later') opened.dispose();
+      target.remove();
       if (currentHost() && detail.contains(view.panel) && openedGraphical?.review === file) {
         if (!openedGraphical.held) view.edit.removeAttribute('aria-disabled');
-        if (ticket === reviewRead) view.notice.textContent = !position.unchanged() || doc.activeElement !== owner
+        if (ticket === reviewRead) view.notice.textContent = opened === 'later' ? laterVersionWords
+          : !position.unchanged() || doc.activeElement !== owner
           ? 'You can return to the editor when ready.' : 'The current CV is unavailable. This earlier review is still here.';
       }
       return;
@@ -1078,6 +1086,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         (known && !sameGraphicalVersion(known, next)) || (prior && !sameGraphicalVersion(prior, next)) ||
         !agreesWithHistory(next)) {
       graphicalRefusal(id);
+      if (answer && !answer.ok && isLaterVersion(answer.reason)) reviewMessage.textContent = laterVersionWords;
       return;
     }
     const release = textInteraction.waitForRelease(reviewMessage);
@@ -1153,7 +1162,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (item) {
         if ('unreadable' in item) return unreadableReviewWords(item.unreadable).nextStep;
         if ('graphicalUnavailable' in item) {
-          return item.graphicalUnavailable.reason === 'unsupported' ? laterVersionWords : graphicalRefusalWords;
+          return item.graphicalUnavailable.reason === 'unsupported' ? laterReviewWords : graphicalRefusalWords;
         }
         return 'unavailable' in item && 'kind' in item.unavailable ? localLetterRefusalWords : undefined;
       }
@@ -1169,7 +1178,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     if (exactGraphical) {
       if ('graphicalUnavailable' in exactGraphical) {
         claimRecoveryIntent(); graphicalRefusal(id);
-        if (exactGraphical.graphicalUnavailable.reason === 'unsupported') reviewMessage.textContent = laterVersionWords;
+        if (exactGraphical.graphicalUnavailable.reason === 'unsupported') reviewMessage.textContent = laterReviewWords;
         return;
       }
       return openGraphical({ goalId, requestId: id, reviewDigest: exactGraphical.graphical.operation.reviewDigest },
@@ -1210,8 +1219,11 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
     const stillCurrent = () => currentHost() && current === reviewRead &&
       (lookup === undefined || lookup === lookupVersion && idField.value.trim() === id);
-    const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) =>
-      page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
+    let later = false;
+    const exactReview = (page: Awaited<ReturnType<typeof readOriginalLetterHistory>>) => {
+      later ||= page.outcome === 'unavailable' && !!page.later;
+      return page.outcome === 'available' && page.value.nextBefore === null && page.value.reviews.length === 1 ? page.value.reviews[0] : null;
+    };
     const listedLetter = row ?? listed;
     let exact = original?.original ?? known?.original ?? letterChoices.get(id)?.review?.operation ?? heldLocal?.operation ??
       (listedLetter?.draft.request.kind === 'letter' ? listedLetter.operation : undefined);
@@ -1222,6 +1234,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     else {
       const page = await readMaterialHistoryPage(call, goalId, null, id);
       if (!stillCurrent()) return;
+      later ||= page.outcome === 'unavailable' && !!page.later;
       unchecked = page.outcome !== 'available';
       if (page.outcome === 'available' && page.value.nextBefore === null && page.value.items.length === 1) {
         const [item] = page.value.items;
@@ -1243,7 +1256,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         return openGraphical({ goalId, requestId: id, reviewDigest: graphical.value.operation.reviewDigest },
           trigger, lookup, undefined, graphical.value);
       }
-      if (graphical && !graphical.ok) unchecked = true;
+      if (graphical && !graphical.ok) {
+        unchecked = true;
+        later ||= isLaterVersion(graphical.reason);
+      }
     }
     const heldWords = lookup !== undefined && unchecked && !listed && !held && !found && !receipts.last(id)
       ? await olderHeldWords(id, stillCurrent) : undefined;
@@ -1282,13 +1298,15 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         || (!receipts.observe(found) && !(receipts.recorded(found) &&
           (!row || sameMaterialReview(found, row) && sameValue(found.document, row.document))))) {
       if (!heldLocal && !heldWords) holdFile(id);
-      const refusal = heldWords ?? (heldLocal ? localLetterRefusalWords : letterRefusal(file, recorded));
+      const refusal = heldWords ?? (later ? laterVersionWords
+        : heldLocal ? localLetterRefusalWords : letterRefusal(file, recorded));
       if (letterRead) {
         letterChoices.set(id, { review: previousLetter?.review, refusal });
         const currentRow = rows.get(id), control = rowControl(id);
         if (currentRow && control) paintLetterChoice(control, currentRow, stillCurrent);
         settleProgress(statusMessage, refusal, true);
       }
+      else if (later && !heldWords) statusMessage.textContent = laterVersionWords;
       else if (receipts.last(id)) {
         fileRefusal = { id, message: `${unconfirmedCvFile(receipts.last(id))}. Recheck this review or refresh History.` };
         statusMessage.textContent = fileRefusal.message;
@@ -1509,6 +1527,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   function recoveryStatus(save: OrderSave): string {
+    if (save.request.intent.kind === 'use_details') switch (save.outcome.state) {
+      case 'pending': return 'This change of contact details is pending.';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal} with changed contact details.`;
+      case 'unchanged': return `Contact details unchanged at revision ${save.outcome.revision.ordinal}.`;
+      case 'refused': return 'The change of contact details was refused.';
+    }
     switch (save.outcome.state) {
       case 'pending': return 'This save is pending. The intended order is retained.';
       case 'committed': return `Saved revision ${save.outcome.revision.ordinal}.`;

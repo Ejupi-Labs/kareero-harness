@@ -17,6 +17,7 @@ const DRAFT_FIELDS: &[&str] = &[
     "paragraphs",
     "authoredWording",
     "sectionMembership",
+    "contactDetails",
 ];
 // A field added to a draft stops the build here. Name it in DRAFT_FIELDS, and in
 // draft_is_newer if it is versioned, so that a damaged record which holds it is
@@ -30,6 +31,7 @@ const _: fn(&Draft) = |draft| {
         paragraphs: _,
         authored_wording: _,
         section_membership: _,
+        contact_details: _,
     } = draft;
 };
 const GRAPHICAL_FIELDS: &[&str] = &[
@@ -56,6 +58,7 @@ const REVISION_FIELDS: &[&str] = &[
     "order",
     "authoredWordingDigest",
     "sectionMembershipDigest",
+    "contactDetailsFrom",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -103,14 +106,39 @@ fn parsed(record: Option<Vec<u8>>) -> Option<Value> {
 fn has_other_field(record: &Value, known: &[&str]) -> bool {
     #[cfg(test)]
     let known = if NO_KNOWN_FIELDS.get() { &[] } else { known };
-    record
-        .as_object()
-        .is_some_and(|fields| fields.keys().any(|key| !known.contains(&key.as_str())))
+    record.as_object().is_some_and(|fields| {
+        fields.keys().any(|key| {
+            #[cfg(test)]
+            if WITHOUT_CONTACT_DETAILS.get() && key.starts_with("contactDetails") {
+                return true;
+            }
+            !known.contains(&key.as_str())
+        })
+    })
 }
 
 #[cfg(test)]
 thread_local! {
     static NO_KNOWN_FIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static WITHOUT_CONTACT_DETAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Judges a record as a version did which had no contact details, on this
+/// thread while the returned value lives.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn forget_contact_fields() -> impl Drop {
+    struct Remember;
+    impl Drop for Remember {
+        fn drop(&mut self) {
+            WITHOUT_CONTACT_DETAILS.set(false);
+        }
+    }
+    WITHOUT_CONTACT_DETAILS.set(true);
+    Remember
 }
 
 /// Treats every field as unknown on this thread while the returned value lives.
@@ -140,7 +168,7 @@ fn above(version: Option<&Value>, known: u64) -> bool {
 
 fn draft_is_newer(draft: &Value) -> bool {
     has_other_field(draft, DRAFT_FIELDS)
-        || ["authoredWording", "sectionMembership"]
+        || ["authoredWording", "sectionMembership", "contactDetails"]
             .iter()
             .any(|part| above(draft.get(part).and_then(|part| part.get("version")), 1))
 }

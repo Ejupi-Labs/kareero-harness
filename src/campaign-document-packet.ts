@@ -1,10 +1,11 @@
+import { laterVersionWords } from './document-lines';
 import type { ListedDocument, SavedDocument } from './career-documents';
 import { personalLetterNotice } from './personal-letter-delivery';
 import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
 import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
-import { gmailNotice, mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
+import { mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
 import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
@@ -30,14 +31,14 @@ export type PacketReceipt = {
     eligibility: { goalId: string; assessmentId: string; vacancySourceIdentity: SourceIdentity; observationRevision: { identity: SourceIdentity; verificationId: string; responseSha256: string; contentSha256: string; textSha256: string }; selectedFacts: { id: string; revision: string }[] };
     source: { goalId: string; vacancyId: string; listingTitle: string; officialSource: SourceVersion } };
 };
-type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
+type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable'; later?: true };
 export type CampaignPacketService = {
   documents(before: string | null): Promise<Available<{ documents: SavedDocument[]; nextBefore: string | null }>>;
   list(goalId: string, before: string | null): Promise<Available<{ packets: PacketReceipt[]; nextBefore: string | null }>>;
   review(context: PacketContext, members: PacketMember[]): Promise<Available<PacketReceipt>>;
   present(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
-  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
+  check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable'; later?: true }>;
 };
 type Options = {
   context: PacketContext;
@@ -321,8 +322,7 @@ export function createCampaignPacket(options: Options) {
   // Kept across redraws, so that a saved packet is asked about once.
   const waysToApply = new Map<string, ApplicationWaysPanel>();
   function applyGmail(button: HTMLButtonElement, shown: ApplicationWaysPanel) {
-    const answer = shown.answer();
-    if (answer && !gmailNotice(answer).usable) button.disabled = true;
+    if (shown.gmail()?.usable === false) button.disabled = true;
     const reason = shown.element.querySelector('[data-gmail-reason]');
     if (reason) button.setAttribute('aria-describedby', reason.id);
   }
@@ -941,7 +941,8 @@ export function createCampaignPacket(options: Options) {
       finishReview(result.value, result.value.state === 'saved' ? 'This packet is already saved.' : 'Review the exact files before saving.', current);
       void load(!current);
     } else {
-      say(failure, current); render(current ? 'refresh' : undefined, false, !current);
+      say(result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${failure}` : failure, current);
+      render(current ? 'refresh' : undefined, false, !current);
     }
   }
   async function present(item: PacketReceipt) {
@@ -957,7 +958,8 @@ export function createCampaignPacket(options: Options) {
       finishReview(result.value, recovering ? 'Opened the selected record. The earlier request remains unconfirmed. ' + message : message, current);
     } else {
       conflicting.add(item.operation.packetVersionId);
-      say('This review is unavailable or has changed. Refresh saved reviews.', current);
+      say(result?.outcome === 'unavailable' && result.later ? laterVersionWords
+        : 'This review is unavailable or has changed. Refresh saved reviews.', current);
       render(current ? recovering ? 'refresh' : 'refresh-all' : undefined, false, !current);
     }
   }
@@ -980,7 +982,8 @@ export function createCampaignPacket(options: Options) {
     const result = await options.service.save(structuredClone(request.receipt.operation)).catch(() => null);
     const current = finish();
     if (current === null || pending !== request) return;
-    savedResult(result?.outcome === 'available' ? result.value : null, request.receipt, current, failure);
+    savedResult(result?.outcome === 'available' ? result.value : null, request.receipt, current,
+      result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${failure}` : failure);
   }
   async function check() {
     if (pending?.kind !== 'save' || working || checking) return;
@@ -990,8 +993,9 @@ export function createCampaignPacket(options: Options) {
     const result = await options.service.check(structuredClone(request.receipt.operation)).catch(() => null);
     const current = finish();
     if (current === null || pending !== request) return;
+    const unconfirmed = 'The save is not confirmed. A reviewed record does not show whether a save is still running.';
     savedResult(result?.outcome === 'observed' ? result.value : null, request.receipt, current,
-      'The save is not confirmed. A reviewed record does not show whether a save is still running.');
+      result?.outcome === 'unavailable' && result.later ? `${laterVersionWords} ${unconfirmed}` : unconfirmed);
   }
   function unmount() {
     generation++; listGeneration++;

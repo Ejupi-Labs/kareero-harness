@@ -1,8 +1,12 @@
 //! From an explicit local selection to the saved version of one CV.
 use super::*;
-use crate::campaign_materials::draft_order::retained_photo;
+use crate::{
+    campaign_materials::{NarrativeChoice, draft_order::retained_photo},
+    contact_details::{Details, DocumentDetails},
+};
 use cv_photo::{Asset, CaptureInfo, Dimensions, SourceKind};
 use sha2::{Digest, Sha256};
+use std::io::Read;
 
 struct Editor<'a> {
     reviews: &'a Reviews,
@@ -783,4 +787,381 @@ fn saved_two_column_files_and_photo_edits_survive_a_copied_profile() {
         let without = apply(&cold, root, &save_request(goal_id, &without.operation)).unwrap();
         assert_eq!(state(&without), "saved");
     });
+}
+
+fn details_block() -> DocumentDetails {
+    DocumentDetails::of(&Details {
+        name: Some("Zoë Placeholder-Åkesson".into()),
+        email: Some("zoe@example.invalid".into()),
+        phone: Some("+00 000 000 000".into()),
+        place: Some("دبي".into()),
+        lines: vec!["example.invalid/zoe & <zoe>".into(), "正體字".into()],
+    })
+    .unwrap()
+}
+
+/// A CV with details, chosen for a layout, with or without a narrative.
+async fn cv_with_details(root: &Path, narrative: bool) -> DraftView {
+    let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+    let mut request = material(
+        &adoption,
+        Kind::Cv,
+        vec![
+            fact(root, "Counted test cartons."),
+            fact(root, "Printed destination labels."),
+            fact(root, "Checked package weights."),
+        ],
+    );
+    if narrative {
+        let text = "Invented summary of work at a warehouse.";
+        let documents = DocumentStore::new(root);
+        let inspected =
+            crate::career_documents::inspect("Summary.txt", text.as_bytes().to_vec()).unwrap();
+        let saved = documents
+            .import(
+                &inspected,
+                &inspected.metadata().token,
+                &inspected.metadata().content_digest,
+                "narrative",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        request.narrative = Some(NarrativeChoice {
+            file_version_id: saved.file_version_id,
+            content_digest: saved.content_digest,
+            excerpt: text.into(),
+        });
+    }
+    let review = Reviews::default()
+        .review_at_commit(root, request, Some(&details_block()), crate::campaign::now)
+        .unwrap();
+    selected(root, &review)
+}
+
+/// Each paragraph of the Word file: its own XML and its text.
+fn written_paragraphs(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml.split("<w:p>")
+        .skip(1)
+        .map(|rest| {
+            let paragraph = rest.split_once("</w:p>").unwrap().0;
+            let text = paragraph
+                .split_once(r#"<w:t xml:space="preserve">"#)
+                .unwrap()
+                .1
+                .split_once("</w:t>")
+                .unwrap()
+                .0
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            (paragraph.to_owned(), text)
+        })
+        .collect()
+}
+
+/// Saves this layout as reviewed and checks every reply and the file itself.
+fn save_and_read_back(editor: &Editor<'_>, view: &DraftView, current: &Value, photo: bool) {
+    let draft = &view.review.draft;
+    let block = json!(details_block());
+    let preview = layout_preview::preview(
+        editor.root,
+        layout_preview::Input::parse(editor.document).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json!(preview)["contactDetails"], block);
+    assert_eq!(json!(preview)["paragraphs"], json!(draft.paragraphs));
+    let review = editor.review(current).unwrap();
+    assert_eq!(json!(review)["contactDetails"], block);
+    assert_eq!(json!(review)["paragraphs"], json!(draft.paragraphs));
+    let goal_id = Uuid::parse_str(&draft.request.selection.goal_id).unwrap();
+    let saved = apply(
+        editor.reviews,
+        editor.root,
+        &save_request(goal_id, &review.operation),
+    )
+    .unwrap();
+    assert_eq!(state(&saved), "saved");
+    assert_eq!(
+        json!(readback(editor.root, goal_id, &review.operation)),
+        json!(saved)
+    );
+    let document = saved.document.unwrap();
+    let input = native::Input::parse(&json!({
+        "kind":"read_saved_file", "goalId":goal_id, "operation":review.operation,
+        "fileVersionId":document.file_version_id, "contentDigest":document.content_digest,
+        "byteLength":document.byte_length,
+    }))
+    .unwrap();
+    let read = json!(
+        native::handle(editor.reviews, editor.root, input)
+            .unwrap()
+            .unwrap()
+    );
+    let lines: Vec<_> = draft.paragraphs.iter().map(|p| p.text.clone()).collect();
+    assert_eq!(read["paragraphs"], json!(lines));
+    assert_eq!(read["contactDetails"], block);
+    assert_eq!(read["previewPng"].is_string(), photo);
+
+    // The details stand above the lines of the draft, each once, and the photo
+    // and the column break stay on their own lines.
+    let block = details_block();
+    let details = block.details();
+    let header: Vec<_> = [
+        &details.name,
+        &details.email,
+        &details.phone,
+        &details.place,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(&details.lines)
+    .cloned()
+    .collect();
+    let written = written_paragraphs(&stored_bytes(editor.root, &document));
+    assert_eq!(
+        written
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect::<Vec<_>>(),
+        header.iter().cloned().chain(lines).collect::<Vec<_>>()
+    );
+    let body_start = header.len()
+        + draft
+            .paragraphs
+            .iter()
+            .position(|p| {
+                matches!(
+                    p.provenance,
+                    crate::campaign_materials::Provenance::Fact { .. }
+                )
+            })
+            .unwrap();
+    let holding = |part: &str| {
+        written
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (xml, _))| xml.contains(part).then_some(index))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(holding(r#"w:val="Title""#), [0]);
+    assert_eq!(holding("<w:sectPr>"), [body_start - 1]);
+    assert_eq!(holding(r#"<w:br w:type="column"/>"#), [body_start + 1]);
+    assert_eq!(
+        holding("<w:drawing>"),
+        photo
+            .then_some(body_start - 1)
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    // In a document on the left only the Arabic place stands against its side.
+    assert_eq!(holding("<w:bidi/>"), [3]);
+    assert_eq!(holding(r#"<w:jc w:val="right"/>"#), [3]);
+    assert_eq!(holding("<w:szCs "), (0..written.len()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_two_column_cv_with_details_is_saved_and_read_back_in_every_layout() {
+    tauri::async_runtime::block_on(async {
+        for narrative in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let view = cv_with_details(root, narrative).await;
+            let reviews = Reviews::default();
+            for photo in [false, true] {
+                for widths in ["equal", "wider_left", "wider_right"] {
+                    let document = composition(&view, widths);
+                    let editor = Editor {
+                        reviews: &reviews,
+                        root,
+                        document: &document,
+                        id: Uuid::new_v4(),
+                    };
+                    let mut current = editor.open();
+                    if photo && current["photo"].is_null() {
+                        let staged = editor.choose(&current).unwrap();
+                        current = editor
+                            .change(&current, Uuid::new_v4(), use_stage(&staged, "fit"))
+                            .unwrap();
+                    }
+                    assert_eq!(current["photo"].is_null(), !photo);
+                    save_and_read_back(&editor, &view, &current, photo);
+                }
+            }
+        }
+    });
+}
+
+const CONTRACT: &str =
+    include_str!("../../../specs/compose-graphical-cv-variant/contracts/save-two-column-cv.md");
+
+/// The blocks of markup under "Exact markup", in the order of the contract.
+fn contract_markup() -> Vec<Vec<&'static str>> {
+    let section = CONTRACT.split_once("### Exact markup").unwrap().1;
+    let section = section.split_once("\n## ").map_or(section, |parts| parts.0);
+    let mut blocks = Vec::new();
+    let mut open: Option<Vec<&str>> = None;
+    for line in section.lines() {
+        match open.as_mut() {
+            Some(_) if line == "```" => blocks.push(open.take().unwrap()),
+            Some(block) => block.push(line),
+            None if line == "```xml" => open = Some(Vec::new()),
+            None => {}
+        }
+    }
+    blocks
+}
+
+/// The markup of the contract with only the marks which `written` has.
+fn with_the_marks_of(template: &str, written: &str) -> String {
+    let mut markup = template.to_owned();
+    for (mark, held) in [
+        ("<w:bidi/>", written.contains("<w:bidi/>")),
+        ("<w:rtl/>", written.contains("<w:bidi/>")),
+        (
+            r#"<w:jc w:val="right"/>"#,
+            written.contains(r#"<w:jc w:val="right"/>"#),
+        ),
+    ] {
+        if !held {
+            markup = markup.replace(mark, "");
+        }
+    }
+    markup
+}
+
+/// Requires the whole document part to be what the contract gives, and tells
+/// which kinds of markup it holds.
+fn follows_the_contract(bytes: &[u8]) -> std::collections::BTreeSet<&'static str> {
+    let blocks = contract_markup();
+    let [start, name, line, job, closing, break_line, photo, section] = blocks.as_slice() else {
+        panic!("the contract gives {} blocks of markup", blocks.len());
+    };
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let mut held = std::collections::BTreeSet::new();
+    let mut rest = xml.strip_prefix(start[0]).expect("the start of the part");
+    while rest.starts_with("<w:p>") {
+        let end = rest.find("</w:p>").unwrap() + "</w:p>".len();
+        let (paragraph, after) = rest.split_at(end);
+        rest = after;
+        let mut paragraph = paragraph.to_owned();
+        if let Some(from) = paragraph.find("<w:r><w:br/><w:drawing>") {
+            let size = |name: &str| {
+                let value = paragraph.split_once("<wp:extent ").unwrap().1;
+                let value = value.split_once(name).unwrap().1;
+                value.split_once('"').unwrap().0.to_owned()
+            };
+            let picture = photo[0]
+                .replace("{width}", &size(r#"cx=""#))
+                .replace("{height}", &size(r#"cy=""#));
+            let to = paragraph.len() - "</w:p>".len();
+            assert_eq!(paragraph[from..to], picture, "the photo");
+            paragraph.replace_range(from..to, "");
+            held.insert("photo");
+        }
+        let text = paragraph
+            .split_once(r#"<w:t xml:space="preserve">"#)
+            .unwrap()
+            .1
+            .split_once("</w:t>")
+            .unwrap()
+            .0;
+        let kinds: Vec<_> = [
+            ("name", name[0]),
+            ("line", line[0]),
+            ("job title", job[0]),
+            ("closing job title", closing[0]),
+            ("closing narrative", closing[1]),
+            ("column break", break_line[0]),
+        ]
+        .into_iter()
+        .filter(|(_, template)| {
+            with_the_marks_of(template, &paragraph).replace('…', text) == paragraph
+        })
+        .map(|(kind, _)| kind)
+        .collect();
+        assert_eq!(kinds.len(), 1, "a paragraph of the file, {kinds:?}");
+        held.insert(kinds[0]);
+    }
+    let width = |after: &str| {
+        let value = rest.split_once(after).unwrap().1;
+        value.split_once('"').unwrap().0
+    };
+    let left = width(r#"<w:col w:w=""#);
+    let right = width(r#"w:space="360"/><w:col w:w=""#);
+    assert!(
+        [("4333", "4333"), ("5070", "3596"), ("3596", "5070")].contains(&(left, right)),
+        "the widths"
+    );
+    let columns = section[0].replace("{left}", left).replace("{right}", right);
+    let columns = with_the_marks_of(&columns, rest);
+    assert_eq!(rest, format!("{columns}</w:body></w:document>"));
+    held
+}
+
+#[test]
+fn a_two_column_cv_with_details_is_written_as_the_contract_gives_it() {
+    use crate::{
+        campaign_materials::kept_word_files::as_written_here,
+        packet_export::graphical_cv::{ColumnWidths, compose_retained},
+    };
+
+    let on_the_right =
+        include_bytes!("plain_cv_comparison_tests/saved_word_files/contact-cv-two-column.docx");
+    let on_the_left = include_bytes!(
+        "plain_cv_comparison_tests/saved_word_files/contact-cv-two-column-narrative.docx"
+    );
+    let mut held = follows_the_contract(on_the_right);
+    held.append(&mut follows_the_contract(on_the_left));
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let view = cv_with_details(directory.path(), true).await;
+        let draft = &view.review.draft;
+        let second = Some(&draft.request.facts[1]);
+        let written = compose_retained(draft, ColumnWidths::Equal, second, None).unwrap();
+        if let Some(folder) = std::env::var_os("KAREERO_CONTACT_DETAILS_OUTPUT") {
+            let name = "contact-cv-two-column-narrative.docx";
+            std::fs::write(Path::new(&folder).join(name), &written).unwrap();
+        }
+        // Block version 1 is written this way forever.
+        assert_eq!(written, as_written_here(on_the_left));
+        let asset = synthetic_asset();
+        let picture = asset
+            .render(cv_photo::PhotoMode::Fit, asset.centered_crop())
+            .unwrap();
+        for widths in [
+            ColumnWidths::Equal,
+            ColumnWidths::WiderLeft,
+            ColumnWidths::WiderRight,
+        ] {
+            let bytes = compose_retained(draft, widths, second, Some(&picture)).unwrap();
+            held.append(&mut follows_the_contract(&bytes));
+        }
+    });
+    // No markup of the contract is left unread.
+    assert_eq!(
+        held.into_iter().collect::<Vec<_>>(),
+        [
+            "closing job title",
+            "closing narrative",
+            "column break",
+            "job title",
+            "line",
+            "name",
+            "photo",
+        ]
+    );
 }

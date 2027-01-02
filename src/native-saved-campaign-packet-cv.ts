@@ -3,6 +3,7 @@ import { validHistoricalMaterial, validHistoricalProjection, type MaterialReview
 import { validDraftContext, validDraftSaveHistory, validDraftView, type DraftScope, type DraftView } from './campaign-cv-draft';
 import { createNativeCvDraftService, readMaterialHistoryPage } from './native-campaign-reviewed-material';
 import { compareSavedSections, type SectionComparison } from './saved-cv-section-changes';
+import { contactLineLimit, documentLines, validDraftContactDetails, type LineSource, type LineStyle } from './document-lines';
 import { isGoalId } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 import type { SavedDocument } from './career-documents';
@@ -19,7 +20,7 @@ export type SavedPacketCvReview = MaterialReview & {
   draft: MaterialReview['draft'] & { packetSections?: PacketSections };
 };
 export type ConfirmedPacketCv = { state: 'confirmed'; reference: SavedPacketCvReference; review: SavedPacketCvReview };
-export type ComparedPacketParagraph = { style: 'title' | 'body'; text: string; source: Paragraph['provenance']; equivalent: boolean };
+export type ComparedPacketParagraph = { style: LineStyle; text: string; source: LineSource; equivalent: boolean };
 export type PacketCvFailure = { state: 'unavailable'; reason: 'reference_unavailable' | 'packet_unconfirmed' |
   'unsupported_original' | 'review_unconfirmed' | 'file_unconfirmed' | 'unsupported_document' | 'workspace_unavailable' };
 export type PacketCvRead = ConfirmedPacketCv | PacketCvFailure;
@@ -46,7 +47,7 @@ export type WordCopyResult = WordCopyRefusal | {
 export type CampaignWordCopyService = {
   review(original: ConfirmedPacketCv): Promise<WordCopyRefusal | { state: 'ready'; letterIndex: number | null }>;
   choose(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction): Promise<
-    WordCopyRefusal | { state: 'cancelled' } | { state: 'chosen'; ticket: string }
+    WordCopyRefusal | { state: 'cancelled' } | { state: 'shared' } | { state: 'chosen'; ticket: string }
   >;
   finish(original: ConfirmedPacketCv, letterIndex: number | null, action: WordCopyAction, ticket: string): Promise<WordCopyResult>;
 };
@@ -141,7 +142,8 @@ function validOriginal(value: unknown, reference: SavedPacketCvReference): value
       !isGoalId(value.operation.operationId) || !digest(value.operation.reviewDigest) || !digest(value.contentDigest) ||
       !(value.document.duplicateOf === null || isGoalId(value.document.duplicateOf)) ||
       !closed(value.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'],
-        reference.packet.binding.localPreparation === 'edited_cv' ? ['authoredWording', 'packetSections'] : []) ||
+        ['contactDetails', ...reference.packet.binding.localPreparation === 'edited_cv' ? ['authoredWording', 'packetSections'] : []]) ||
+      !validDraftContactDetails(value.draft) ||
       !closed(value.draft.request, ['campaignId', 'assessmentId', 'selection', 'kind', 'language', 'facts', 'narrative'], ['operationId']) ||
       value.draft.request.kind !== 'cv' || !evidenceFields(value.draft.eligibility, value.draft.source)) return false;
   const binding = reference.packet.binding, member = binding.members[reference.memberIndex];
@@ -189,10 +191,12 @@ function compareResponse(value: unknown, original: ConfirmedPacketCv): PacketCvC
   const refused = unavailable(value); if (refused) return refused;
   if (!object(value) || !exactSavedPacketValue(value.reference, original.reference) || !exactSavedPacketValue(value.review, original.review))
     return failure('review_unconfirmed');
-  const { reference, review } = original, expected = review.draft.paragraphs, count = expected.length;
+  const { reference, review } = original, expected = documentLines(review.draft), count = expected.length;
+  // A difference can also name the one line past a longest document.
+  const lastLine = paragraphLimit + contactLineLimit;
   if (keys(value, 'state', 'reference', 'review', 'issue', 'paragraph') && value.state === 'different') {
     const { issue, paragraph } = value;
-    if (typeof paragraph === 'number' && Number.isSafeInteger(paragraph) && paragraph >= 1 && paragraph <= paragraphLimit &&
+    if (typeof paragraph === 'number' && Number.isSafeInteger(paragraph) && paragraph >= 1 && paragraph <= lastLine &&
         ((issue === 'unexpected' && paragraph === count + 1) || (issue === 'changed' && paragraph <= count) ||
           (issue === 'missing' && paragraph > 1 && paragraph <= count))) return { state: 'different', reference, review, issue, paragraph };
     return failure('unsupported_document');
@@ -201,7 +205,7 @@ function compareResponse(value: unknown, original: ConfirmedPacketCv): PacketCvC
       value.paragraphs.length !== count || Object.keys(value.paragraphs).length !== count) return failure('review_unconfirmed');
   const paragraphs: ComparedPacketParagraph[] = [];
   for (const [index, retained] of expected.entries()) {
-    const actual: unknown = value.paragraphs[index], style = retained.provenance.kind === 'opportunity' ? 'title' : 'body';
+    const actual: unknown = value.paragraphs[index], style = retained.style;
     if (!Object.hasOwn(value.paragraphs, index) || !keys(actual, 'style', 'text', 'source', 'equivalent') || actual.style !== style ||
         !exactSavedPacketValue(actual.source, retained.provenance) || !validText(actual.text) ||
         actual.equivalent !== (actual.text !== retained.text) || actual.text.normalize('NFC') !== retained.text.normalize('NFC')) return failure('review_unconfirmed');
@@ -294,7 +298,7 @@ function validComparisonDraft(view: DraftView, scope: DraftScope, original: Conf
   const validReview = (review: MaterialReview) =>
     keys(review, 'operation', 'contentDigest', 'state', 'document', 'draft') &&
     (review.document === null || keys(review.document, ...documentFields)) &&
-    closed(review.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership']) &&
+    closed(review.draft, ['request', 'eligibility', 'source', 'facts', 'paragraphs'], ['authoredWording', 'sectionMembership', 'contactDetails']) &&
     evidenceFields(review.draft.eligibility, review.draft.source) &&
     review.draft.request.campaignId === campaignId && review.draft.request.assessmentId === assessmentId &&
     review.draft.request.kind === 'cv' && exactSavedPacketValue(review.draft.request.selection, selection) &&
@@ -390,7 +394,7 @@ async function compareDraftWithPacket(original: ConfirmedPacketCv, current: () =
     if (!held() || !exactSavedPacketValue(stillCurrent, candidate)) return refusal();
 
     phase('file_unconfirmed');
-    const sections = compareSavedSections(frozen.review.draft.paragraphs, decoded.paragraphs, after.value.review.draft.paragraphs);
+    const sections = compareSavedSections(documentLines(frozen.review.draft), decoded.paragraphs, documentLines(after.value.review.draft));
     return sections.kind === 'unavailable' || !held() ? refusal() : { state: 'ready', revision: after.value.head.ordinal, sections };
   }
 
@@ -587,6 +591,7 @@ function nativeCampaignWordCopy(call: Call): CampaignWordCopyService {
         if (!input) return unavailable;
         const reply = await send('choose_campaign_word_copy_folder', input);
         if (keys(reply, 'state') && reply.state === 'cancelled') return { state: 'cancelled' };
+        if (keys(reply, 'state') && reply.state === 'shared') return { state: 'shared' };
         if (keys(reply, 'state', 'reference', 'letterIndex', 'action', 'ticket') && reply.state === 'chosen' &&
             wordCopyEcho(reply, input) && isGoalId(reply.ticket)) return { state: 'chosen', ticket: reply.ticket };
       } catch { return unavailable; }

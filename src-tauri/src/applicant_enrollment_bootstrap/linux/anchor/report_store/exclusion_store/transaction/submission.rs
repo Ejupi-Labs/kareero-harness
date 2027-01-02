@@ -292,6 +292,43 @@ fn perform(
     }
 }
 
+/// Ask the guard of a decision write over an established store directly, so
+/// that a test can change one fact at a time. A write takes `account` from the
+/// same owner, which `of` can stand in for.
+#[cfg(test)]
+pub(in super::super) fn with_writer_guard(
+    owner: &HeldWritingOwner<'_>,
+    entry: Entry,
+    bytes: &[u8],
+    review: ReviewCheck<'_>,
+    of: impl FnOnce(Account) -> Account,
+    ask: impl FnOnce(&dyn Fn() -> bool),
+) -> Result<(), Unconfirmed> {
+    with_existing(owner, &|| true, |pair, custody| {
+        pair.ok_or(Unconfirmed)?;
+        let account = of(account(
+            owner,
+            custody,
+            entry,
+            StoreAvailability::Established,
+        )?);
+        let requests = custody.open_requests()?;
+        let guard = WriterGuard {
+            authority: Authority {
+                account,
+                custody,
+                requests: Some(&requests),
+                review: Some(review),
+            },
+            requests: &requests,
+            review,
+            bytes,
+        };
+        ask(&|| guard.originals_current(PreparedPairUse::OriginalObjects));
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 pub(in super::super) fn exercise_first_writer_with_rejected_review(
     owner: &HeldWritingOwner<'_>,

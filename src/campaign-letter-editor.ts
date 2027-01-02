@@ -1,6 +1,8 @@
-import { appendLocalLetterBody, localDirectionSource } from './campaign-local-letter';
+import { appendLocalLetterBody, localDirectionSource, localLetterTexts } from './campaign-local-letter';
 import { campaignLetterDirection } from './campaign-letter-direction';
 import { letterFilePanel } from './campaign-letter-file-panel';
+import { appendSignature, laterVersionWords } from './document-lines';
+import { createContactNotices, namedInText, nameTwiceWords, type ContactAccess } from './document-contact-notices';
 import type { LetterFileService } from './campaign-letter-file';
 import { letterRecoveryPanel } from './campaign-letter-recovery-panel';
 import type { LetterRecovery } from './campaign-letter-recovery';
@@ -37,6 +39,7 @@ type Options = {
   earlierLetters?: EarlierLetterReader;
   checkEmptyLetter?: () => Promise<boolean>;
   writingPreferences?: WritingPreferenceAdapter;
+  contactDetails?: ContactAccess;
   /** Where exits outside this editor find its unsaved wording. */
   workspace?: Pick<CvDraftWorkspace, 'holdLeave'>;
   onBack: () => void;
@@ -78,6 +81,19 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   pane.append(title, button('Back to document preparation', () => requestBack()),
     text('p', `Goal ${options.goalTitle ?? source.goalId} · ${source.listingTitle}`, true),
     text('p', `Verified opportunity · ${authority} / ${tenant} / ${postingId}`, true));
+  const contactNotices = createContactNotices({
+    access: options.contactDetails,
+    mark: () => {}, active: isMounted,
+  });
+  // An editable letter says by its save button whether the name is in the text,
+  // because that follows the fields.
+  pane.append(contactNotices.node(doc, {
+    key: original.operation.operationId,
+    draft: editable ? { contactDetails: original.draft.contactDetails, paragraphs: [] } : original.draft,
+    text: editable ? [] : original.localLetter ? localLetterTexts(original.localLetter, options.revision?.wording)
+      : Object.values(options.revision?.wording ?? {}),
+    remedy: 'To use them, go back to document preparation and prepare the letter again.',
+  }));
   let recoverSubmitted: ((input: LetterDraftInput, outcome: LetterDraftOutcome) => void) | undefined;
   const recovery = options.recovery && letterRecoveryPanel(doc, options.recovery, (input, outcome) => recoverSubmitted?.(input, outcome),
     selectionEvents.signal);
@@ -142,6 +158,13 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     const undoButton = button('Undo wording change', undo);
     undoButton.addEventListener('blur', () => updateUndoButton(false));
     const saveButton = button('Save letter draft', () => { void saveDraft(); });
+    const nameTwice = doc.createElement('div');
+    nameTwice.hidden = true;
+    for (const words of nameTwiceWords) {
+      const line = text('p', words);
+      line.className = 'supporting';
+      nameTwice.append(line);
+    }
     const receipt = doc.createElement('section');
     const saveFeedback = doc.createElement('div');
     let saveStatus = text('p', '');
@@ -213,9 +236,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
     wording.append(undoButton);
     if (options.save && options.makeRequestId) {
       pane.append(notices[0].root);
-      wording.append(saveFeedback, retryDetails, saveButton, receipt);
+      wording.append(saveFeedback, retryDetails, nameTwice, saveButton, receipt);
       endFeedback = notices[1].root;
-    }
+    } else wording.append(nameTwice);
     wording.append(comparison);
     if (revision) disclose(revision);
     pane.append(wording);
@@ -256,8 +279,16 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       renderSaveFeedback();
     }
 
+    /** The lines of the letter as the fields give it. */
+    function shownText() {
+      const typed = Object.fromEntries(names.map((slot, index) => [slot, shown()[index]])) as LetterWording;
+      return original.localLetter ? localLetterTexts(original.localLetter, typed)
+        : [...original.draft.paragraphs.map(paragraph => paragraph.text), ...Object.values(typed)];
+    }
+
     function report(refusedSlot?: Slot, announceWording = true) {
       earlier?.update();
+      nameTwice.hidden = !namedInText(original.draft.contactDetails, shownText());
       const changed = changedLetterSlots(baseline, values);
       const message = (changed.length ? 'Unsaved wording.' : 'No unsaved wording.') +
         (refusedSlot ? ` ${slots[refusedSlot]} needs plain text within the field limit. Your earlier wording is retained.` : '');
@@ -531,6 +562,9 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       } else if (outcome.status === 'held') {
         held = true;
         message = 'The draft save was held. Your wording is retained.';
+      } else if (outcome.status === 'later_version') {
+        held = true;
+        message = `${laterVersionWords} Your wording is retained.`;
       } else if (outcome.status === 'retired') {
         message = 'No changed draft was saved. Your wording is retained.';
       } else {
@@ -654,6 +688,7 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   if (original.localLetter) {
     retained.append(text('h3', 'Original local composition'), text('p', 'Only your personal wording is editable. The original local letter and its selected sources stay together.'));
     appendLocalLetterBody(retained, original.localLetter);
+    appendSignature(retained, original.draft.contactDetails);
     if (options.writingPreferences) {
       originalDirection = localDirectionSource(doc, options.writingPreferences, original.localLetter.direction, isMounted);
       retained.append(originalDirection.panel);
@@ -670,6 +705,10 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
       retained.append(text('h3', 'Selected narrative excerpt'), text('p', excerpt, true),
         text('small', `Source version ${fileVersionId} · SHA-256 ${contentDigest}`, true));
     }
+    if (original.draft.contactDetails) {
+      retained.append(text('h3', 'After your closing'));
+      appendSignature(retained, original.draft.contactDetails);
+    }
   }
   retained.append(text('h3', 'Original letter'), text('p', `Review ${original.operation.operationId} · SHA-256 ${original.operation.reviewDigest}`, true));
   if (original.document) {
@@ -682,5 +721,5 @@ export function mountCampaignLetterEditor(host: HTMLElement, options: Options) {
   if (leavePanel) pane.append(leavePanel);
   host.replaceChildren(pane);
   title.focus();
-  return { dispose() { releaseWording?.(); direction?.dispose(); originalDirection?.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
+  return { dispose() { releaseWording?.(); direction?.dispose(); originalDirection?.dispose(); contactNotices.dispose(); options.file?.dispose(); selectionEvents.abort(); pane.remove(); } };
 }

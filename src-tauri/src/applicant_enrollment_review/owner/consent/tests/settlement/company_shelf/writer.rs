@@ -131,10 +131,9 @@ fn pair_location(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let receipt = confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -308,10 +307,9 @@ fn explicit_follow_provisions_one_original_and_a_later_owner_read_recovers_it() 
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -392,10 +390,9 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -484,10 +481,8 @@ fn settled_unused_company_namespace_recovers_one_exact_follow_after_reply_loss()
     );
 }
 
-fn withdraw_at_frame(expected: usize) -> bool {
-    let Some((location, config)) = isolated_application_paths() else {
-        return false;
-    };
+fn withdraw_at_frame(expected: usize) {
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let goal = goal(&location);
@@ -580,16 +575,15 @@ fn withdraw_at_frame(expected: usize) -> bool {
         .is_err()
     );
     assert_eq!(original_bytes(&config), interrupted);
-    true
 }
 
 macro_rules! withdrawal_after_frame {
     ($name:ident, $frame:literal) => {
         #[test]
+        #[ignore = "needs an isolated account"]
         fn $name() {
-            if withdraw_at_frame($frame) {
-                println!(concat!("\nKAREERO_COMPANY_WRITE_CHECK ", stringify!($name)));
-            }
+            withdraw_at_frame($frame);
+            println!(concat!("\nKAREERO_COMPANY_WRITE_CHECK ", stringify!($name)));
         }
     };
 }
@@ -621,10 +615,9 @@ fn submit_follow(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn competing_follow_reviews_preserve_one_original_and_its_private_reason() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     let location = location.as_path();
     let config = config.as_path();
     let receipt = confirm_with_original_writing(location, config);
@@ -788,10 +781,9 @@ fn competing_follow_reviews_preserve_one_original_and_its_private_reason() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn actual_follow_reuses_only_exact_identity_and_keeps_each_original_receipt() {
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let prefix = original_bytes(&config).1;
@@ -1257,10 +1249,9 @@ fn record_controlled_later_observation(pair: &Path, original: FollowReceipt, dom
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn followed_companies_are_read_and_saved_after_the_disk_is_renumbered() {
-    if isolated_application_paths().is_none() {
-        return;
-    }
+    isolated_application_paths();
     // The new numbers reach every thread, so the journey has its own process.
     let (_, module) = module_path!().split_once("::").unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1319,6 +1310,7 @@ fn stop_a_save(test: &str, database: &Path, statement: &str) {
         .args([
             &format!("{selector}::{test}"),
             "--exact",
+            "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -1336,6 +1328,9 @@ fn stop_here_when_asked() {
     let Some(database) = std::env::var_os(STOPPED_DATABASE) else {
         return;
     };
+    if let Some(signal) = std::env::var_os(FIRST_SAVE_SIGNAL) {
+        stop_a_first_save_here(Path::new(&database), Path::new(&signal));
+    }
     let connection = rusqlite::Connection::open(PathBuf::from(database)).unwrap();
     connection
         .execute_batch("PRAGMA journal_mode=PERSIST")
@@ -1347,16 +1342,182 @@ fn stop_here_when_asked() {
     unsafe { libc::raise(libc::SIGKILL) };
 }
 
+const FIRST_SAVE_SIGNAL: &str = "KAREERO_STOPPED_FIRST_SAVE_SIGNAL";
+
+/// Save for the first time in `database` and wait to be killed between the
+/// synced journal and the first page of the database.
+fn stop_a_first_save_here(database: &Path, signal: &Path) {
+    let leaf = database.file_name().unwrap().to_str().unwrap();
+    ordinary_store::pause::arm_stop(leaf, ordinary_store::pause::Stop::JournalSynced, signal);
+    let connection = rusqlite::Connection::open(database).unwrap();
+    connection
+        .execute_batch("PRAGMA journal_mode=PERSIST")
+        .unwrap();
+    connection
+        .execute_batch("CREATE TABLE stopped_save(x BLOB)")
+        .unwrap();
+    panic!("the first save was not held");
+}
+
+fn stop_a_first_save(test: &str, database: &Path) {
+    let selector = module_path!().split_once("::").unwrap().1;
+    let signal = std::env::temp_dir().join(format!("first-save-{}", Uuid::new_v4()));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            &format!("{selector}::{test}"),
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(STOPPED_DATABASE, database)
+        .env(FIRST_SAVE_SIGNAL, &signal)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let held = (0..3000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        signal.exists() || child.try_wait().unwrap().is_some()
+    }) && signal.exists();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(held, "the first save was not held");
+    // SQLite wrote and synced a journal of no pages, and no page yet.
+    let journal = fs::read(journal_of(database)).unwrap();
+    assert!(fs::read(database).unwrap().is_empty());
+    assert!(journal[..8] != [0; 8] && journal[16..20] == [0; 4]);
+}
+
+/// The bytes of a store and of the journal beside it.
+fn pair_bytes(database: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    (fs::read(database).ok(), fs::read(journal_of(database)).ok())
+}
+
+/// Write the bytes back into the same two files.
+fn write_pair_back(database: &Path, bytes: &(Option<Vec<u8>>, Option<Vec<u8>>)) {
+    fs::write(database, bytes.0.as_ref().unwrap()).unwrap();
+    fs::write(journal_of(database), bytes.1.as_ref().unwrap()).unwrap();
+}
+
 #[test]
+#[ignore = "needs an isolated account"]
+fn a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::{
+        exclusion_store,
+        report_store::{self, experience_store},
+        restore_stopped_saves, route_checks,
+    };
+    let (location, config) = isolated_application_paths();
+    stop_here_when_asked();
+    let test = "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself";
+    confirm_with_original_writing(&location, &config);
+    let initial = start_frame(&config, &location);
+    let prefix = original_bytes(&config).1;
+    let goal = goal(&location);
+    let follow = input(&initial, goal).freeze().unwrap();
+    submit_follow(&config, &location, &follow).unwrap();
+
+    let company = Uuid::new_v4();
+    let note = experience_store::Change::save(None, "Synthetic private note".into()).unwrap();
+    with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+        route_checks::few_in_each_answer(|| {
+            experience_store::commit(owner, company, &|| true, &note)
+        })?;
+        report_store::prepare_first(owner)?;
+        exclusion_store::prepare_first_then(owner, &|| true, |_, _| Ok(()))
+    })
+    .unwrap();
+
+    let chain = frames(&original_bytes(&config).1, &prefix);
+    let company_store =
+        pair_location(&config, &location, &initial, &chain).join("followed-companies.sqlite3");
+    let writing = company_store.parent().unwrap().parent().unwrap().to_owned();
+    let reports = writing.join("prior-application-reports.sqlite3");
+    let exclusions = writing.join("employer-exclusions.sqlite3");
+    let notes = writing.join("private-employer-experiences.sqlite3");
+
+    // A first save which stopped before its first page: SQLite would delete the
+    // journal which the store's record names.
+    for database in [&reports, &exclusions] {
+        stop_a_first_save(test, database);
+        let stopped = pair_bytes(database);
+        let recovery = restore_stopped_saves(&config, &location);
+        assert!(
+            pair_bytes(database) == stopped,
+            "a recorded journal changed"
+        );
+        assert!(recovery.reports.is_ok() && recovery.exclusions.is_ok());
+    }
+    let first_journal = fs::read(journal_of(&reports)).unwrap();
+
+    // A ready list beside the journal of a first save: rolling it back would
+    // cut the saved companies to nothing.
+    let saved = pair_bytes(&company_store);
+    fs::write(journal_of(&company_store), &first_journal).unwrap();
+    let stopped = pair_bytes(&company_store);
+    let recovery = restore_stopped_saves(&config, &location);
+    assert!(pair_bytes(&company_store) == stopped, "the list changed");
+    assert!(recovery.followed_companies.is_ok());
+    write_pair_back(&company_store, &saved);
+
+    // An emptied database beside an active journal, also in the applicant
+    // registry which followed companies write to.
+    let registry = writing.parent().unwrap().join("applicant-registry.sqlite3");
+    for database in [&registry, &company_store, &notes] {
+        let saved = pair_bytes(database);
+        stop_a_save(test, database, SYNCED_CHANGE);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(database)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let stopped = pair_bytes(database);
+        restore_stopped_saves(&config, &location);
+        assert!(
+            pair_bytes(database) == stopped,
+            "a recorded journal changed"
+        );
+        write_pair_back(database, &saved);
+    }
+
+    // A replaced report journal is refused, and the stores beside it are still
+    // recovered.
+    let journal = journal_of(&reports);
+    let held = writing.join("controlled-original-journal");
+    fs::rename(&journal, &held).unwrap();
+    fs::copy(&held, &journal).unwrap();
+    let replaced = pair_bytes(&reports);
+    for database in [&company_store, &notes] {
+        stop_a_save(test, database, SYNCED_CHANGE);
+    }
+    let recovery = restore_stopped_saves(&config, &location);
+    assert!(recovery.reports.is_err());
+    assert!(recovery.follow_records.is_ok() && recovery.followed_companies.is_ok());
+    assert!(recovery.exclusions.is_ok() && recovery.experiences.is_ok());
+    assert!(!journal_active(&company_store) && !journal_active(&notes));
+    assert!(
+        pair_bytes(&reports) == replaced,
+        "the refused store changed"
+    );
+    fs::remove_file(&journal).unwrap();
+    fs::rename(&held, &journal).unwrap();
+
+    submit_follow(&config, &location, &follow).unwrap();
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
 fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     use crate::applicant_enrollment_bootstrap::linux::anchor::{
         report_store::{self, experience_store},
         restore_stopped_saves, route_checks,
     };
     use crate::applicant_enrollment_commands::{ApplicantProfileState, applicant_profile_state};
-    let Some((location, config)) = isolated_application_paths() else {
-        return;
-    };
+    let (location, config) = isolated_application_paths();
     stop_here_when_asked();
     let test = "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start";
     confirm_with_original_writing(&location, &config);

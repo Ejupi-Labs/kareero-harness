@@ -704,7 +704,9 @@ impl Entries {
             self.company_follow_issuer(window, &caller, child, ApplicantPurpose::CompanyReview)?;
         let entries = Arc::clone(self);
         let worker_caller = caller.clone();
+        let turn = self.company_turn().await?;
         let pending = tauri::async_runtime::spawn_blocking(move || {
+            let _turn = turn;
             entries.begin_company_lookup_for(&worker_caller, child, issuer.as_ref(), url)
         })
         .await
@@ -714,11 +716,17 @@ impl Entries {
             .observe_company_source(&pending, read_selected_page(&pending.url))
             .await;
         let result = match value {
-            Ok(value) => {
+            Ok(value) => 'publish: {
                 let entries = Arc::clone(self);
                 let worker_caller = caller.clone();
                 let window = (*window).clone();
+                // The request to the website held no turn.
+                let turn = match self.company_turn().await {
+                    Ok(turn) => turn,
+                    Err(error) => break 'publish Err(error),
+                };
                 tauri::async_runtime::spawn_blocking(move || {
+                    let _turn = turn;
                     if Caller::from_window(&window)? != worker_caller {
                         return Err(Unavailable);
                     }

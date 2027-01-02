@@ -1,6 +1,7 @@
 import type { SavedGraphicalReview } from './campaign-cv-graphical-file';
 import type { graphicalHistoryDetail } from './goal-graphical-history';
 import type { SavedCvPair } from './saved-cv-pair';
+import { contactCaption, laterVersionWords } from './document-lines';
 import { revealWorkspaceControl } from './workspace-focus';
 
 const problems = {
@@ -9,6 +10,7 @@ const problems = {
   words: 'The saved wording could not be matched. Check the original files before trying again.',
   graphical: 'Could not verify the saved Graphical file. Check it before trying again.',
   plain: 'Could not verify the saved Plain file. Check it before trying again.',
+  later: laterVersionWords,
 };
 
 export function attachSavedCvPair(
@@ -219,6 +221,7 @@ export function attachSavedCvPair(
       words.replaceChildren(...paragraphs.map(paragraph => {
         const item = text('li');
         const wording = text('p', paragraph);
+        wording.style.overflowWrap = 'anywhere';
         wording.dir = 'auto';
         item.append(wording);
         return item;
@@ -231,7 +234,7 @@ export function attachSavedCvPair(
     section.append(header, status, text('p', 'Only the saved wording was checked. Page layout and recruiting software compatibility are unverified. This does not approve the CV for use.'), identities,
       text('p', 'Shared source revision ' + file.composition.revision.operationId +
         ' · ' + pair.plain.paragraphs.length + ' paragraphs'),
-      switcher, heading, photoStatus, photoFrame, words);
+      switcher, heading, photoStatus, photoFrame, ...file.contactDetails ? [contactCaption(doc)] : [], words);
     section.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
         event.preventDefault();

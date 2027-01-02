@@ -13,11 +13,24 @@ Tests change only the device numbers in a recorded claim and recompute its diges
 
 A restored or moved profile has new inodes and stays refused.
 
+## Contact details in a saved letter
+
+A letter can hold the person's [contact details](../../career-campaign-documents/contracts/contact-details-on-documents.md).
+
+- An edited letter takes the block of its original, and a personal letter the block of its frozen source draft. Changing the saved details afterwards changes neither: the person prepares a new letter.
+- The Word file of such a letter is the letter as it is and then, after the closing, the name, email, phone, place and each free line, once each. A letter without the block is written as before, byte for byte.
+- The reviewed contents of an edited letter hold the block in `contactDetails`, which is absent without one. The review digest covers it, so saving, checking, finishing and reopening a file all rebuild the file with the same block and refuse another.
+- A personal letter's record, review digest and file cover the block. The block is not among the inputs of its preparation: it does not reach the writing step, and the same intent prepares the same words with or without it.
+- A personal letter is kept in a record of limited size which repeats the chosen text. One which fits only without its contact details is refused before anything is prepared, both when the person checks the direction and when they prepare. The reason is its own, `too_long_with_contact_details`, and the page says that the letter is too long with the contact details, that nothing was prepared, and that the person can choose fewer or shorter facts, a shorter passage or shorter contact details. A letter which is too long even without them keeps the earlier reason.
+- Claims and personal letters saved earlier keep their records, digests and bytes.
+
+Acceptance: native tests with invented details save, check, finish and reopen both kinds of letter, and read a personal letter and its edited file saved before letters could hold the block.
+
 ## Kareero does not send a personal letter
 
 A letter prepared from a saved writing direction is verified with the applicant who wrote it. Email delivery, delegated sending and the application companion do not have that verification, so they refuse a packet which contains such a letter. This includes a Word file saved from a personal edit of it. A file saved from an edit of any other letter is not personal and gets no notice saying so, but Kareero cannot send it either: packet preparation and the sending claim accept a generated letter only as its reviewed original. Nothing is sent, placed or recorded as an application.
 
-Say so before the person relies on it: where the letter is reviewed for saving, and on the packet screen beside the file when choosing documents and beside the member of a listed packet. The notice says that Kareero cannot send the letter and that the person can copy its wording into their own email or the employer's website, or prepare a packet without it.
+Say so before the person relies on it: where the letter is reviewed for saving, and on the packet screen beside the file when choosing documents and beside the member of a listed packet. The notice says that Kareero cannot send the letter and that, if they have not applied for the job yet, the person can copy its wording into their own email or the employer's website, or that they can prepare a packet without it.
 
 A later refusal carries the code `personal_letter_not_delivered` and the letter's file version. The screen names the file and version and repeats what to do instead. Every other letter, and a packet without a personal letter, behaves as before.
 

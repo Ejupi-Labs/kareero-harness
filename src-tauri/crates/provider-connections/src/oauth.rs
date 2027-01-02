@@ -79,6 +79,7 @@ pub(crate) async fn authorize_and_save<V: Vault>(
     store: &mut ProviderStore,
     google: &Google,
     stop: &SignInStop,
+    naming: impl FnOnce(&[&SecretRef]) -> std::result::Result<(), ConnectFailure>,
 ) -> std::result::Result<crate::config::ConnectionStatus, ConnectFailure> {
     if !gmail::valid_client_id(&client_id) {
         return Err(Failure::InvalidInput.into());
@@ -89,7 +90,9 @@ pub(crate) async fn authorize_and_save<V: Vault>(
     if !(google.open)(&url) {
         return Err(ConnectFailure::NoBrowser);
     }
-    let account = pending.complete(vault, SecretRef::fresh(), stop).await?;
+    let account = pending
+        .complete(vault, SecretRef::fresh(), stop, naming)
+        .await?;
     // A catalog which refuses the account must not leave what was just saved.
     let saved = store.commit_gmail_save(&account, None);
     let listed = match saved {
@@ -312,7 +315,8 @@ impl PendingAuthorization {
         reference: SecretRef,
     ) -> Result<GmailAccount> {
         Ok(self
-            .complete(vault, reference, &SignInStop::default())
+            // The owner of the reservation has recorded the name already.
+            .complete(vault, reference, &SignInStop::default(), |_| Ok(()))
             .await?)
     }
 
@@ -323,6 +327,7 @@ impl PendingAuthorization {
         vault: &V,
         reference: SecretRef,
         stop: &SignInStop,
+        naming: impl FnOnce(&[&SecretRef]) -> std::result::Result<(), ConnectFailure>,
     ) -> std::result::Result<GmailAccount, ConnectFailure> {
         if !reference.valid()
             || self
@@ -442,6 +447,13 @@ impl PendingAuthorization {
         account
             .validate()
             .map_err(|_| ConnectFailure::Unavailable)?;
+        // A store which does not unlock has had nothing written to it.
+        vault.unlock().map_err(|_| ConnectFailure::NotStored)?;
+        let mut names = vec![&account.refresh_token];
+        if let Some(ClientSecret::Typed(id, _)) = &self.client_secret {
+            names.push(id);
+        }
+        naming(&names)?;
         // The secret goes first: should the second save and the removal both
         // fail, what remains is not the permission.
         let typed = match &self.client_secret {

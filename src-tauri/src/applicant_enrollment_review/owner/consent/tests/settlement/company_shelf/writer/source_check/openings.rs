@@ -51,8 +51,8 @@ fn reviewed_company(
     ReviewedObservation::from_source_with_opening(page, job).unwrap()
 }
 
-fn install(board: Option<&str>) -> Option<OriginalSourceFixture> {
-    let (location, config) = isolated_application_paths()?;
+fn install(board: Option<&str>) -> OriginalSourceFixture {
+    let (location, config) = isolated_application_paths();
     confirm_with_original_writing(&location, &config);
     let initial = start_frame(&config, &location);
     let prefix = original_bytes(&config).1;
@@ -66,14 +66,14 @@ fn install(board: Option<&str>) -> Option<OriginalSourceFixture> {
         &initial,
         &frames(&original_bytes(&config).1, &prefix),
     );
-    Some(OriginalSourceFixture {
+    OriginalSourceFixture {
         config,
         location,
         pair,
         initial,
         original,
         receipt,
-    })
+    }
 }
 
 fn inspect<T>(
@@ -101,10 +101,9 @@ fn verified(
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn unchanged_text_refreshes_and_withdraws_the_verified_opening() {
-    let Some(fixture) = install(Some(BOARD)) else {
-        return;
-    };
+    let fixture = install(Some(BOARD));
     let receipt = fixture.receipt;
     let (company, detail) = fixture.read(&fixture.original, receipt);
     assert_eq!(detail.current.opening().unwrap().board_url(), BOARD);
@@ -241,8 +240,7 @@ fn prove_cold_opening(fixture: &OriginalSourceFixture) {
 #[test]
 #[ignore = "launched with the original opening receipt by the prepared-shelf control"]
 fn read_the_original_opening_in_a_fresh_process() {
-    let (location, config) =
-        isolated_application_paths().expect("marked isolated employer account");
+    let (location, config) = isolated_application_paths();
     let mut ids = [0; 32];
     stdin().lock().read_exact(&mut ids).unwrap();
     let goal = Uuid::from_slice(&ids[..16]).unwrap();
@@ -277,10 +275,9 @@ fn read_the_original_opening_in_a_fresh_process() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn legacy_shelf_stays_writable_without_opening_evidence() {
-    let Some(fixture) = install(None) else {
-        return;
-    };
+    let fixture = install(None);
     // Build the exact former shelf from its identical no-proof rows. The
     // independent owner and original observation are still from real Follow.
     edit_controlled_company_pair(&fixture.pair, |rows| {
@@ -347,10 +344,9 @@ fn legacy_shelf_stays_writable_without_opening_evidence() {
 }
 
 #[test]
+#[ignore = "needs an isolated account"]
 fn missing_or_substituted_company_openings_refuse_cold_reuse() {
-    let Some(fixture) = install(Some(BOARD)) else {
-        return;
-    };
+    let fixture = install(Some(BOARD));
     let mut namesake = input(&fixture.initial, fixture.receipt.goal);
     namesake.observation = reviewed_company("works", "Synthetic 48", Some(REPLACEMENT), DATE, "");
     let namesake = namesake.freeze().unwrap();

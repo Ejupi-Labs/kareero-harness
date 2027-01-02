@@ -5,6 +5,7 @@ pub(crate) mod captured_export;
 pub(crate) mod companion_application;
 pub mod companion_delivery;
 mod delivery;
+pub(crate) mod delivery_reports;
 #[cfg(all(test, target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use delivery::protected_application as controlled_campaign;
 pub(crate) mod employer_exclusions;
@@ -25,6 +26,7 @@ pub(crate) fn material_claim_refusal(
     material_claim::MaterialClaim::from_files(root, files).err()
 }
 mod providers;
+pub(crate) mod sent_applications;
 mod store;
 pub(crate) use store::end_stopped_save as end_stopped_history_save;
 #[cfg(test)]

@@ -279,6 +279,8 @@ function savedText(doc: Document, language: string, compared: Extract<TextCompar
         details.add('Narrative version', source.fileVersionId);
         details.add('Narrative SHA-256', source.contentDigest);
       }
+    } else if (source.kind === 'contact_details') {
+      sourceLabel = 'Your contact details';
     }
     const item = doc.createElement('li'), words = doc.createElement('p');
     // Keep each source readable separately, even for identical passages.
@@ -286,7 +288,7 @@ function savedText(doc: Document, language: string, compared: Extract<TextCompar
     attribution.className = 'saved-cv-attribution';
     words.dataset.savedCvParagraph = style;
     words.textContent = text;
-    words.lang = language;
+    if (source.kind !== 'contact_details') words.lang = language;
     words.dir = 'auto';
     attribution.textContent = equivalent ? `${sourceLabel} · Equivalent Unicode text` : sourceLabel;
     item.append(words, attribution);

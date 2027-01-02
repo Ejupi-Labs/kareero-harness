@@ -4,14 +4,15 @@ pub(crate) mod presentation;
 mod presentation_custody;
 use super::file_claims::{self, Admission, FileRequest, FileStatus, PreparedFile};
 use crate::career_documents::{DocumentStore, StoredDocument};
+use crate::packet_export::same_parts::holds_the_same_parts;
 use crate::store_file::{StoreFile, Witness};
 use crate::{
     application_packet::{Paragraph, ParagraphStyle},
     campaign_materials::{
         FactChoice, NarrativeChoice, Stored, draft_order,
-        prepared_letter::{OriginalAccess, Projection, document_paragraphs},
+        prepared_letter::{OriginalAccess, Projection, document_paragraphs, letter_bytes},
     },
-    packet_export,
+    contact_details::DocumentDetails,
 };
 use sha2::{Digest, Sha256};
 
@@ -37,6 +38,10 @@ pub(crate) struct Contents {
     facts: Vec<FactChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_letter: Option<Box<Projection>>,
+    /// Those of the original letter. Absent without them, so the review digest
+    /// of an earlier claim is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact_details: Option<DocumentDetails>,
 }
 
 impl Contents {
@@ -47,6 +52,7 @@ impl Contents {
             narrative: original.request.narrative.clone(),
             facts: original.request.facts.clone(),
             local_letter: local.cloned().map(Box::new),
+            contact_details: original.contact_details.clone(),
         }
     }
 
@@ -86,7 +92,7 @@ impl Contents {
             append(&wording.closing);
             paragraphs
         };
-        let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+        let bytes = letter_bytes(&paragraphs, self.contact_details.as_ref())?;
         if bytes.len() > crate::campaign_materials::DOCX_LIMIT {
             return Err(Error::StoreUnavailable);
         }
@@ -103,6 +109,14 @@ pub(crate) struct ReviewedFile {
     byte_length: usize,
     content_digest: String,
     review_digest: String,
+}
+
+impl ReviewedFile {
+    /// Whether a saved Word file holds what is written for these contents today.
+    /// The caller proves with the recorded digest that the file is unchanged.
+    pub(super) fn describes(&self, saved: &[u8]) -> Result<bool, Error> {
+        Ok(holds_the_same_parts(saved, &self.contents.document()?))
+    }
 }
 
 fn prepare(
@@ -129,8 +143,9 @@ fn prepare(
     Ok((file, bytes))
 }
 
-/// A local claim's bytes are independently rendered from the qualified
+/// A local claim's file holds what is independently written from the qualified
 /// original and exact immutable authored revision, including during recovery.
+/// The review which was confirmed is of the claimed file's digest and length.
 /// Legacy claim formats retain their prior byte and custody interpretation.
 pub(super) fn verify_local_claim(
     request: &FileRequest,
@@ -141,21 +156,18 @@ pub(super) fn verify_local_claim(
     byte_length: usize,
 ) -> Result<(), Error> {
     if original.local_letter.is_some() {
-        let input = ReviewInput {
-            anchor: request.anchor.clone(),
-            revision_id: request.revision_id,
-        };
-        let (file, expected) = prepare(
-            &input,
+        if bytes.len() != byte_length || format!("{:x}", Sha256::digest(bytes)) != content_digest {
+            return Err(Error::StoreUnavailable);
+        }
+        let file = retained_projection(
+            request,
             &original.draft,
             revision.clone(),
             original.local_letter.as_deref(),
+            byte_length,
+            content_digest,
         )?;
-        if file.review_digest != request.review_digest
-            || file.content_digest != content_digest
-            || file.byte_length != byte_length
-            || expected.as_slice() != bytes
-        {
+        if !file.describes(bytes)? {
             return Err(Error::StoreUnavailable);
         }
     }
@@ -191,6 +203,68 @@ pub(super) fn retained_projection(
         content_digest: content_digest.to_owned(),
         review_digest,
     })
+}
+
+/// Reads a saved edited letter from its frozen claim, then writes its Word file
+/// again. A copied store has other file numbers than the claim recorded, so this
+/// does not go through the claim's custody.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn rewrite_saved_claim(
+    db: &Connection,
+    frozen: &str,
+    original: impl FnOnce(&Operation) -> Result<(Draft, Option<Projection>), Error>,
+) -> Result<Vec<u8>, Error> {
+    let frozen: serde_json::Value =
+        serde_json::from_str(frozen).map_err(|_| Error::StoreUnavailable)?;
+    let request: FileRequest =
+        serde_json::from_value(frozen["request"].clone()).map_err(|_| Error::StoreUnavailable)?;
+    let (original, local) = original(&request.anchor.original)?;
+    let revision = read_revision(db, &request.anchor.original, Some(request.revision_id))?
+        .ok_or(Error::StoreUnavailable)?;
+    retained_projection(
+        &request,
+        &original,
+        revision,
+        local.as_ref(),
+        frozen["byteLength"].as_u64().unwrap_or_default() as usize,
+        frozen["contentDigest"].as_str().unwrap_or_default(),
+    )?
+    .contents
+    .document()
+}
+
+/// Checks these bytes as the file of a saved edited letter. Like
+/// `rewrite_saved_claim` it does not go through the claim's custody.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn verify_saved_claim(
+    db: &Connection,
+    frozen: &str,
+    bytes: &[u8],
+    original: impl FnOnce(&Operation) -> Result<(Draft, Projection), Error>,
+) -> Result<(), Error> {
+    let frozen: serde_json::Value =
+        serde_json::from_str(frozen).map_err(|_| Error::StoreUnavailable)?;
+    let request: FileRequest =
+        serde_json::from_value(frozen["request"].clone()).map_err(|_| Error::StoreUnavailable)?;
+    let (draft, projection) = original(&request.anchor.original)?;
+    let revision = read_revision(db, &request.anchor.original, Some(request.revision_id))?
+        .ok_or(Error::StoreUnavailable)?;
+    let stored = Stored {
+        draft,
+        token: String::new(),
+        bytes: Vec::new(),
+        digest: String::new(),
+        save_attempted: false,
+        local_letter: Some(Box::new(projection)),
+    };
+    verify_local_claim(
+        &request,
+        &stored,
+        &revision,
+        bytes,
+        frozen["contentDigest"].as_str().unwrap_or_default(),
+        frozen["byteLength"].as_u64().unwrap_or_default() as usize,
+    )
 }
 
 #[derive(Serialize)]
@@ -447,7 +521,8 @@ impl FileSaveInput {
     }
 
     /// A frozen claim can be checked even after a later draft or lost live
-    /// opportunity. Resolve only the retained original and the selected revision.
+    /// opportunity. A recorded Save answers with the claimed file; without one,
+    /// resolve only the retained original and the selected revision.
     #[cfg(test)]
     pub(super) fn reviewed_file(&self, root: &Path) -> Result<ReviewedFile, Error> {
         self.reviewed_file_with_access(root, OriginalAccess::plain())
@@ -464,7 +539,13 @@ impl FileSaveInput {
         if !valid_id(self.review.revision_id) {
             return Err(Error::InvalidRequest);
         }
-        let file = draft_order::read(root, |db| {
+        let file = draft_order::read_with_store(root, |db, store| {
+            let materials = store.witness().map_err(|_| Error::StoreUnavailable)?;
+            if let Some(file) = file_claims::recorded_review(db, materials, &self.claim(), access)?
+            {
+                access.recheck()?;
+                return Ok(file);
+            }
             let original = original_in(db, &self.review, access)?;
             let revision = exact_revision(db, &self.review)?;
             let (file, _) = prepare(
@@ -719,7 +800,7 @@ pub(super) fn save_with_hooks(
 }
 
 #[cfg(test)]
-fn save_with_hooks_with_access(
+pub(super) fn save_with_hooks_with_access(
     root: &Path,
     request: FileSaveInput,
     before_claim: impl FnOnce(),

@@ -1,0 +1,39 @@
+--- a/src-tauri/src/campaign_materials/draft_order_tests.rs
++++ b/src-tauri/src/campaign_materials/draft_order_tests.rs
+@@ -2831,3 +2831,36 @@
+         assert_eq!(fs::read(root.join(&journal)).unwrap(), original_journal);
+     });
+ }
++
++// Added only to write a saved profile for later versions to read. Nothing else is changed.
++#[test]
++fn keep_a_profile_with_a_saved_cv_order() {
++    let Some(out) = std::env::var_os("KAREERO_KEEP_PROFILE") else {
++        return;
++    };
++    tauri::async_runtime::block_on(async {
++        let root = Path::new(&out);
++        let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
++        let reviews = Reviews::default();
++        let original = reviewed_synthetic_cv(root, &adoption, &reviews);
++        reviews.save(root, &original.operation).unwrap();
++        let draft = selected(root, &original);
++        let reversed: Vec<_> = draft.head.order.iter().rev().cloned().collect();
++        let settled = stage(root, request(&draft, reversed)).unwrap();
++        settle(root, &settled).unwrap();
++        let head = reopen(root, &draft);
++        present_file(&reviews, root, export(&head)).unwrap();
++        save_file(&reviews, root, export(&head)).unwrap();
++        // One change of order is left waiting, as a person may leave it.
++        stage(root, request(&head, draft.head.order.clone())).unwrap();
++        let version: i64 = read(root, |db| {
++            db.query_row("SELECT user_version FROM pragma_user_version", [], |row| {
++                row.get(0)
++            })
++            .map_err(|_| Error::StoreUnavailable)
++        })
++        .unwrap()
++        .unwrap();
++        assert_eq!(version, 2);
++    });
++}

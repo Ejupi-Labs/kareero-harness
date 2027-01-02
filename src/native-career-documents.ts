@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isLaterVersion } from './document-lines';
 import { createCareerDocuments, type DocumentService, type InspectedDocument, type ListedDocument, type SavedDocument } from './career-documents';
 import { documentOriginDetails } from './career-document-origin';
 import { createNativeHistoryDraftStaging } from './native-history-draft-staging';
@@ -24,7 +25,7 @@ export function createNativeCareerDocuments(options: Options) {
         if (document.origin !== 'generated' || document.format !== 'docx') return null;
         const value = await call('read_campaign_material_origin', { input: { fileVersionId: document.fileVersionId, contentDigest: document.contentDigest } });
         return documentOriginDetails(value, document);
-      } catch { return null; }
+      } catch (reason) { return isLaterVersion(reason) ? 'later_version' : null; }
     },
     async choose() {
       try {

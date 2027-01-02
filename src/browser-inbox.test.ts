@@ -709,6 +709,25 @@ describe('hearing the browser inbox read', () => {
 
   const paint = () => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
 
+  it('says to open Kareero again only when the inbox cannot be read twice in a row', async () => {
+    const restart = 'If it still cannot be read, close Kareero and open it again.';
+    let readable = false;
+    const view = open(async () => { if (!readable) throw Error('Read failed'); return null; });
+    const again = async () => {
+      [...view.host.querySelectorAll('button')].find(node => node.textContent === 'Check again')!.click();
+      await settle();
+    };
+    await settle();
+    expect(view.host.textContent).toContain(unavailable);
+    expect(view.host.textContent).not.toContain(restart);
+    await again();
+    expect(view.host.textContent).toContain(unavailable + ' ' + restart);
+    readable = true; await again();
+    expect(view.host.textContent).not.toContain(restart);
+    readable = false; await again();
+    expect(view.host.textContent).not.toContain(restart);
+  });
+
   it.each([
     { pending: async () => listing, result: waiting, first: 'Choose a goal' },
     { pending: async () => null, result: empty, first: 'Check again' },

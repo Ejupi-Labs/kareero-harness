@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { documentLines } from './document-lines';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { createNativeSavedPacketCvService } from './native-saved-campaign-packet-cv';
@@ -121,6 +122,23 @@ it.each(['earlier', 'active'] as const)('opens the exact %s saved Campaign membe
   const prior = data.call.mock.calls.length; press(action(data.host, 'Back to packet')); await flush();
   expect(document.activeElement).toBe(readers(data.host)[1]); expect(data.call.mock.calls).toHaveLength(prior);
   expect(data.channel).not.toHaveBeenCalled(); expect(otherChoice.checked).toBe(false);
+});
+
+it('names the contact lines of the saved packet CV and gives them no document language', async () => {
+  const fixtured = fixture();
+  const review = structuredClone(fixtured.review);
+  review.draft.contactDetails = { version: '1', name: 'נועה Example', email: 'noa@example.invalid', lines: [] };
+  const paragraphs = documentLines(review.draft)
+    .map(({ style, text, provenance }) => ({ style, text, source: provenance, equivalent: false }));
+  const data = mount(command => command === read ? { ...fixtured.confirmed, review }
+    : command === compare ? { ...fixtured.matched, review, paragraphs } : undefined);
+  await flush(); press(action(data.host, 'View saved packet')); await flush();
+  press(readers(data.host)[1]); await flush();
+  press(action(data.host, 'Compare saved text')); await flush();
+  const words = [...data.host.querySelectorAll<HTMLElement>('[data-saved-cv-paragraph]')];
+  expect(words.map(node => node.textContent)).toEqual(paragraphs.map(row => row.text));
+  expect(words.map(node => node.lang === '').slice(0, 3)).toEqual([true, true, false]);
+  expect(words[0].nextElementSibling?.textContent).toBe('Your contact details');
 });
 
 it.each(['reviewed', 'panta'] as const)('does not expose the passive reader on %s packets', async variant => {

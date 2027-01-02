@@ -45,7 +45,7 @@ export type LetterDraftInput = { requestId: string; expectedParent: string | nul
 export type LetterDraftOutcome = { status: 'pending' | 'retired' }
   | { status: 'saved'; revision: LetterRevision }
   | { status: 'conflict'; current: LetterRevision };
-export type LetterDraftResult = LetterDraftOutcome | { status: 'held' | 'unavailable' };
+export type LetterDraftResult = LetterDraftOutcome | { status: 'held' | 'unavailable' | 'later_version' };
 export type SaveLetterWording = (input: LetterDraftInput) => Promise<LetterDraftResult>;
 
 export function readLetterDraftResult(value: unknown, original: MaterialOperation, input: LetterDraftInput): LetterDraftOutcome | null {

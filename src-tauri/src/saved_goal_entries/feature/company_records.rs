@@ -8,7 +8,7 @@ use crate::applicant_enrollment_bootstrap::linux::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Weak};
 
 mod application_history;
 mod commands;
@@ -343,6 +343,7 @@ impl Entries {
                         draft: open_application::Session::default(),
                         personal_history: application_history::Session::default(),
                         priorities: priorities::Session::default(),
+                        review: Weak::new(),
                         witness,
                     }),
                     || CompanyEvidence {

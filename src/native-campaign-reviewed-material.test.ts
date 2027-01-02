@@ -87,6 +87,59 @@ describe('native reviewed campaign material adapter', () => {
     } finally { view.dispose(); }
   });
 
+  it.each(['check_local_letter', 'prepare_local_letter'])('reads a too long letter from the refusal of %s', async refused => {
+    const root = document.body.appendChild(document.createElement('main'));
+    const writing = vi.fn(async () => { throw new Error('Unexpected protected writing command'); });
+    const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async (name, args) => {
+      if (name === 'list_profile_facts') return { facts: [fact] };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'read_campaign_cv_draft') return null;
+      if (name === 'review_campaign_material') {
+        const input = args!.input as { action: string };
+        if (input.action === refused) throw 'too_long_with_contact_details';
+        return { intent: { version: 'v2', expected: 'a'.repeat(64) }, direction: { state: 'verified_empty' } };
+      }
+      throw new Error('Unexpected command ' + name);
+    });
+    const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call,
+      writingPreferences: createWritingPreferenceAdapter(writing, () => id(16)), makeId: () => operation.operationId });
+    const control = (key: string) => root.querySelector<HTMLButtonElement>(`[data-material-focus="${key}"]`);
+    try {
+      view.mount(root); await flush();
+      const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!;
+      lang.value = 'it'; lang.dispatchEvent(new Event('input'));
+      control('fact-' + fact.id)!.click(); await flush();
+      control('check-local-letter')!.click(); await flush();
+      if (refused === 'prepare_local_letter') { control('prepare-local-letter')!.click(); await flush(); }
+      expect(root.textContent).toContain('This letter is too long with your contact details');
+      expect(control('check-review')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
+  it('says that nothing was prepared when the desktop refuses unreadable contact details', async () => {
+    const root = document.body.appendChild(document.createElement('main'));
+    const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async name => {
+      if (name === 'list_profile_facts') return { facts: [fact] };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'read_campaign_cv_draft') return null;
+      if (name === 'review_campaign_material') throw 'contact_details_unreadable';
+      throw new Error('Unexpected command ' + name);
+    });
+    const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call, makeId: () => operation.operationId });
+    const control = (key: string) => root.querySelector<HTMLButtonElement>(`[data-material-focus="${key}"]`);
+    try {
+      view.mount(root); await flush();
+      const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!;
+      lang.value = 'it'; lang.dispatchEvent(new Event('input'));
+      control('fact-' + fact.id)!.click(); await flush();
+      control('review')!.click(); await flush();
+      expect(root.textContent).toContain('Kareero could not read your contact details, so nothing was prepared.');
+      expect(control('check-review')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
   it.each(['confirmed Save', 'explicit Check after uncertain Save'] as const)('uses the intentional generic Materials path for %s', async path => {
     const root = document.createElement('main'); document.body.append(root);
     const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async (name, args) => {

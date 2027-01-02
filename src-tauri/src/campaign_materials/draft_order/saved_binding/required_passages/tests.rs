@@ -448,3 +448,24 @@ fn first_reservation_commits_to_the_current_confirmation_of_the_exact_saved_file
         assert!(serde_json::from_value::<AdmissionReservation>(legacy_json.clone()).is_err());
     }
 }
+
+#[test]
+fn a_contact_line_can_be_marked_in_any_style_and_the_job_title_cannot() {
+    let line = |style, source| ComparedParagraph {
+        style,
+        equivalent: false,
+        text: "Zoë Placeholder".into(),
+        source,
+    };
+    assert!(eligible(&line(Style::Title, Provenance::ContactDetails)));
+    assert!(eligible(&line(Style::Body, Provenance::ContactDetails)));
+    assert!(!eligible(&line(Style::Title, Provenance::Opportunity)));
+    assert!(!eligible(&line(Style::Heading, Provenance::Opportunity)));
+    let positions = |last| PassagePositions {
+        name: 1,
+        contact: vec![2],
+        essential: vec![last],
+    };
+    assert!(positions(71).valid());
+    assert!(!positions(72).valid());
+}

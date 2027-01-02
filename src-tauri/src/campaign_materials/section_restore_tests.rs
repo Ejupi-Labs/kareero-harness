@@ -15,6 +15,9 @@ mod section_recovery;
 #[path = "section_file_tests.rs"]
 mod section_files;
 
+#[path = "contact_details_journey_tests.rs"]
+mod contact_details_journey;
+
 #[cfg(target_os = "linux")]
 #[path = "section_catalogue_tests.rs"]
 mod section_catalogue;

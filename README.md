@@ -7,6 +7,7 @@ Kareero is a Tauri desktop app for managing a career search. Start on **Today**,
 ## What you can do
 
 - Save a goal with a title and an optional aim. Add sourced project and employment facts in **Career profile**, then review and confirm each fact yourself.
+- Save your name and contact details once in **Career profile**. Kareero then puts them on the CVs and cover letters which it prepares, at the top of a CV and at the end of a letter. Leave a field empty to keep it off. [What Kareero puts on a document](docs/release-guide.md#search-and-apply-from-a-goal)
 - Reopen a goal and choose **Open agent session**. Review what the selected model will receive. Search vacancies saved to the goal, compare a vacancy with the goal using **Match**, **Gap** and **Unknown**, and prepare application materials from the evidence you reviewed.
 - In **Settings → Connections**, configure a compatible local llama.cpp server, a GitHub Copilot connection through the GitHub CLI, or an OpenAI API project key on a supported platform. Kareero asks for a key or a Google client secret outside its pages: in a window of its own on Linux and Windows, and through a terminal helper on macOS. GitHub manages Copilot usage and charges. OpenAI bills API usage to the API project. [Connection setup and costs](docs/release-guide.md#connections)
 - Review and authorize **Search with Panta** separately when you want a live Swiss search. It makes a network request. Saved vacancies can be reopened offline. You can also enter a listing manually and link it to a goal.
@@ -67,7 +68,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
 cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
 ```
 
-The [Checks workflow](.github/workflows/check.yml) can be started by hand for any branch, and its `part` choice runs `everything` (the default) or only `linux`, `windows`, `accounts`, `interface` or `others`, where a newer start of the same branch and part cancels the older one. Pull requests and pushes take no choice and select every job, subject to the conditions a job or step already had for that event.
+The [Checks workflow](.github/workflows/check.yml) can be started by hand for any branch, and its `part` choice runs `everything` (the default) or only `linux`, `windows`, `accounts`, `interface` or `others`, where a newer start of the same branch and part cancels the older one. Pull requests and pushes take no choice and select every job, subject to the conditions a job or step already had for that event and to [the rules for checks which cannot see a change](specs/run-checks-which-see-the-change/spec.md).
 
 ## License
 

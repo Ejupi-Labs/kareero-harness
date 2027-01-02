@@ -1,6 +1,7 @@
 //! The native interface used by the installed Companion session.
 use super::{
     companion_application::{self as ledger, Binding, ConfirmedEvidence, RequestBinding, State},
+    delivery_reports::{Answer, Saved},
     employer_exclusions,
     store::sha_hex,
     types::{AgentError, text},
@@ -22,7 +23,7 @@ const MAX_FIELD_BYTES: usize = 2_000;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Error {
-    code: &'static str,
+    pub(crate) code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,7 +254,11 @@ pub fn packet_context(root: &Path, input: PacketContextInput) -> Result<PacketCo
         .get_existing_goal(&goal_id.to_string())
         .map_err(|_| Error::new("goal_unavailable"))?;
     let packet: Operation = packet.into();
-    let status = ledger::packet_status(root, goal_id, campaign_id, assessment_id, &packet)?.into();
+    let status = with_report(
+        root,
+        &goal_id.to_string(),
+        ledger::packet_status(root, goal_id, campaign_id, assessment_id, &packet)?,
+    );
     let saved = crate::campaign_document_packet::check(root, &packet)
         .map_err(|_| Error::new("store_unavailable"))?;
     let channel_allowed = match saved {
@@ -471,6 +476,31 @@ pub struct Attempt {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub documents: Vec<ReviewedDocument>,
     pub state: &'static str,
+    /// What the person answered about the form, when they stopped it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) report: Option<Reported>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum Reported {
+    Answered { answer: Answer, at: String },
+    Unreadable,
+}
+
+fn with_report(root: &Path, goal: &str, value: ledger::Status) -> Status {
+    let mut status = Status::from(value);
+    if let Some(attempt) = &mut status.attempt {
+        attempt.report = match ledger::report(root, goal, attempt.attempt_id) {
+            Saved::None => None,
+            Saved::Answered(_, last) => Some(Reported::Answered {
+                answer: last.answer,
+                at: last.at,
+            }),
+            Saved::Unreadable => Some(Reported::Unreadable),
+        };
+    }
+    status
 }
 
 impl From<ledger::Status> for Status {
@@ -491,6 +521,7 @@ impl From<ledger::Status> for Status {
                     State::Uncertain => "uncertain",
                     State::Confirmed => "confirmed",
                 },
+                report: None,
             }),
         }
     }
@@ -1005,11 +1036,24 @@ pub fn status(root: &Path, goal_id: Uuid, attempt_id: Uuid) -> Result<Status> {
     crate::goal_store::GoalStore::new(root)
         .get_existing_goal(&goal_id.to_string())
         .map_err(|_| Error::new("goal_unavailable"))?;
-    Ok(ledger::status(root, &goal_id.to_string(), attempt_id)?.into())
+    let goal = goal_id.to_string();
+    Ok(with_report(
+        root,
+        &goal,
+        ledger::status(root, &goal, attempt_id)?,
+    ))
 }
 
-pub fn stop(root: &Path, goal_id: Uuid, approval: Approval) -> Result<Status> {
-    Ok(ledger::stop(root, &goal_id.to_string(), &approval.into())?.into())
+/// Stop a filled form with the person's answer whether they submitted it.
+pub(crate) fn stop(
+    root: &Path,
+    goal_id: Uuid,
+    approval: Approval,
+    answer: Answer,
+) -> Result<Status> {
+    let goal = goal_id.to_string();
+    let stopped = ledger::stop(root, &goal, &approval.into(), answer)?;
+    Ok(with_report(root, &goal, stopped))
 }
 
 #[cfg(test)]

@@ -1,20 +1,30 @@
 import './private-experience.css';
+import { stillBusy } from './workspace-controls';
 import { editableStart, focusBeforeReveal } from './workspace-focus';
+import {
+  holdStoppedAction, isStoppedState, stoppedAction, stoppedActionDone, stoppedSaveBlock,
+  type StoppedAction, type StoppedState,
+} from './stopped-first-save';
 
 const noteUnavailable = 'The private note is unavailable.';
 
 export type NoteTarget = { kind: 'company', evidence: string } | { kind: 'history', note: string };
 export type OpenNote = { status: 'ready', editor: string, text: string | null };
-export type NoteResult = OpenNote | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' };
+export type NoteResult = OpenNote
+  | { status: 'conflict' | 'expired' | 'not-confirmed' | 'unavailable' | 'invalid' | 'busy' }
+  /** No note can be read: a first save or a later one stopped, or the storage is unusable. */
+  | { status: Exclude<StoppedState, 'finish-first-company'> };
 export interface PrivateExperiencePort {
   open(target: NoteTarget, signal: AbortSignal): Promise<NoteResult>;
   save(editor: string, text: string, signal: AbortSignal): Promise<NoteResult>;
   remove(editor: string, signal: AbortSignal): Promise<NoteResult>;
   check(editor: string, signal: AbortSignal): Promise<NoteResult>;
+  /** Complete or undo a stopped save, then read the note again. */
+  recover(action: StoppedAction, target: NoteTarget, signal: AbortSignal): Promise<NoteResult>;
 }
 
-type View = 'closed' | 'reading' | 'editing' | 'remove' | 'check' | 'reload';
-type Action = 'open' | 'save' | 'remove' | 'check';
+type View = 'closed' | 'reading' | 'editing' | 'remove' | 'check' | 'reload' | 'stopped';
+type Action = 'open' | 'save' | 'remove' | 'check' | StoppedAction;
 type EditPosition = readonly [number, number, HTMLTextAreaElement['selectionDirection'], number, number];
 let nextNoteIdentity = 0;
 
@@ -127,6 +137,7 @@ export function mountPrivateExperience(options: {
   let pending: 'save' | 'remove' | null = null;
   let conflict = false;
   let discard = false;
+  let stopped: { state: StoppedState; unanswered: boolean } | null = null;
   let heldPosition: EditPosition | undefined;
   const lifetime = new AbortController();
   let active: Action | null = null;
@@ -165,6 +176,7 @@ export function mountPrivateExperience(options: {
     conflict = false;
     pending = null;
     discard = false;
+    stopped = null;
     view = note ? 'reading' : 'closed';
   }
 
@@ -331,6 +343,27 @@ export function mountPrivateExperience(options: {
     } else if (view === 'check') {
       showWritten();
       action('Check', () => void run('check'), true);
+    } else if (view === 'stopped' && stopped) {
+      const block = stoppedSaveBlock(doc, {
+        record: 'private note', state: stopped.state, unanswered: stopped.unanswered,
+        press: (button, recovery) => { if (admitsControl(button)) void run(recovery, undefined, button); },
+      });
+      block.button?.setAttribute('data-note-focus', '');
+      // The explanation comes first and stays beside the buttons, however long
+      // the typed words below them are.
+      content.append(...block.elements.slice(0, block.button ? -1 : undefined), actions);
+      if (block.button) actions.append(block.button);
+      const close = action('Close private note', () => {
+        if (draft !== null) askToDiscard();
+        else {
+          note = null;
+          readView();
+          status.textContent = '';
+          render(true);
+        }
+      });
+      if (!block.button) close.setAttribute('data-note-focus', '');
+      showWritten();
     } else if (view === 'reload') {
       showWritten();
       const read = action('Read current note',
@@ -345,11 +378,7 @@ export function mountPrivateExperience(options: {
         }
       });
     }
-    if (actions.childElementCount && !actions.parentElement && !discard) content.append(actions);
-    if (outcome === noteUnavailable) content.append(paragraph(
-      'A Career profile confirmed with an earlier Kareero version cannot keep private notes yet. '
-        + 'If Kareero was closed while your first note was being saved, private notes can also stay unavailable in this version. '
-        + 'Nothing saved is removed.'));
+    if (actions.childElementCount && !actions.parentNode && !discard) content.append(actions);
 
     let preferred: HTMLButtonElement | undefined;
     activationControls.clear();
@@ -373,11 +402,12 @@ export function mountPrivateExperience(options: {
     }
   }
 
-  async function run(action: Action, handoff?: EditorHandoff) {
+  async function run(action: Action, handoff?: EditorHandoff, pressed?: HTMLButtonElement) {
     if (!live() || active || (ordinary && doc.hidden)) return;
     const editor = note?.editor ?? '';
     const text = draft ?? '';
-    if (action !== 'open' && !editor) return;
+    const recovery = action === 'set-up' || action === 'finish';
+    if (action !== 'open' && !recovery && !editor) return;
     if (action === 'save' && !validNote(text)) {
       status.textContent = 'Enter a note of up to 4096 UTF-8 bytes. Use plain text with line breaks or tabs.';
       focusPrimary();
@@ -385,6 +415,8 @@ export function mountPrivateExperience(options: {
       if (field) handoff?.(field);
       return;
     }
+    // A press which took no focus still needs it: the pressed button is replaced.
+    if (pressed && doc.activeElement === doc.body) pressed.focus();
     const trigger = doc.activeElement;
     const startedIn = view;
     const input = panel.querySelector('textarea');
@@ -419,8 +451,11 @@ export function mountPrivateExperience(options: {
     // Keep the initiating element in place while the native request is held.
     panel.setAttribute('aria-busy', 'true');
     if (ordinary) section.setAttribute('aria-busy', 'true');
+    // A recovery button keeps its place and its focus, and reads what it does.
+    const held = recovery && pressed ? holdStoppedAction(pressed, 'private note', action, panel) : undefined;
+    if (held) (progress ?? status).textContent = held.status;
     for (const element of panel.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button,textarea')) {
-      if (!ordinary) element.disabled = true;
+      if (!ordinary && !recovery) element.disabled = true;
       else if (element instanceof HTMLTextAreaElement) element.readOnly = true;
       else element.setAttribute('aria-disabled', 'true');
     }
@@ -431,18 +466,51 @@ export function mountPrivateExperience(options: {
       if (action === 'open') reply = await port.open(target, signal);
       else if (action === 'save') reply = await port.save(editor, text, signal);
       else if (action === 'remove') reply = await port.remove(editor, signal);
+      else if (recovery) reply = await port.recover(action, target, signal);
       else reply = await port.check(editor, signal);
     } catch {
       reply = { status: action === 'open' ? 'unavailable' : 'not-confirmed' };
     }
-    const restoreFocus = inputUnchanged() && (!ordinary || (!interrupted && focus?.owns() === true));
+    const unmoved = held?.ownsFocus() ?? true;
+    const restoreFocus = unmoved && inputUnchanged()
+      && (!ordinary || (!interrupted && focus?.owns() === true));
     lifetime.signal.removeEventListener('abort', stopFocusTracking);
     stopFocusTracking();
     if (!live() || lifetime.signal.aborted) return;
     if (progress) progress.textContent = '';
     active = null;
     let outcome: string;
-    if (reply.status === 'ready') {
+    const before = stopped?.state;
+    if (isStoppedState(reply.status)) {
+      // Nothing more is known about an earlier change, and typed words stay.
+      note = null;
+      pending = null;
+      stopped = { state: reply.status, unanswered: recovery && reply.status === before };
+      view = 'stopped';
+      outcome = stoppedSaveBlock(doc, { record: 'private note', ...stopped, press: () => {} }).status;
+    } else if (recovery && reply.status === 'busy') {
+      // The action was not run, so its state and button stay as they were.
+      outcome = stillBusy;
+    } else if (recovery && reply.status !== 'ready') {
+      stopped = before ? { state: before, unanswered: true } : null;
+      outcome = stopped
+        ? stoppedSaveBlock(doc, { record: 'private note', ...stopped, press: () => {} }).status
+        : noteUnavailable;
+    } else if (recovery && reply.status === 'ready' && before) {
+      note = reply;
+      const unsaved = draft !== null && dirty();
+      // A finished save shows the earlier note, which was there before it.
+      outcome = stoppedActionDone(
+        'private note', before, unsaved, before === 'set-up-again' && unsaved && reply.text !== null);
+      if (draft === null) readView();
+      else {
+        // Unsaved words return to the editor; only the person's own save sends them.
+        // A note which another window saved meanwhile is shown before that save.
+        stopped = null;
+        conflict = action === 'finish' || reply.text !== null;
+        view = 'editing';
+      }
+    } else if (reply.status === 'ready') {
       const settled = action === 'check' ? pending : action;
       note = reply;
       if (action === 'open' && draft !== null) {
@@ -454,6 +522,10 @@ export function mountPrivateExperience(options: {
         outcome = settled === 'save' ? 'Private note saved.'
           : settled === 'remove' ? 'Private note removed.' : '';
       }
+    } else if (reply.status === 'busy') {
+      // The command was not run, so the note and the words stay as they were.
+      // An earlier save may still be running, so its Check settles nothing.
+      outcome = action === 'check' ? stillBusy + ' The change is not confirmed. Check the current note.' : stillBusy;
     } else if (reply.status === 'conflict') {
       note = null;
       pending = null;
@@ -478,8 +550,10 @@ export function mountPrivateExperience(options: {
       view = 'reload';
       outcome = noteUnavailable;
     }
-    const preferredAction = restoreFocus && startedIn === view && focused !== trigger && focused instanceof HTMLButtonElement
-      ? focused.textContent ?? undefined : undefined;
+    // A recovery keeps other controls of the note reachable while it runs.
+    const followed = held ? doc.activeElement : focused;
+    const preferredAction = restoreFocus && startedIn === view && followed !== trigger
+      && followed instanceof HTMLButtonElement ? followed.textContent ?? undefined : undefined;
     const returnsToEditor = view === 'editing' && (reply.status === 'invalid' || reply.status === 'ready');
     render(restoreFocus, preferredAction, outcome, returnsToEditor ? handoff : undefined);
   }

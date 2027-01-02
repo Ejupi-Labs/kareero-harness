@@ -558,3 +558,23 @@ it('passes on that an expired note editor wrote nothing and retires it', async (
   expect(await port.check(editor, view)).toEqual({ status: 'unavailable' });
   expect(call).toHaveBeenCalledTimes(2);
 });
+
+it('asks for one stopped save action through the note command and passes on the state it finds', async () => {
+  const editor = handle(70);
+  const call = vi.fn<Invoke>()
+    .mockResolvedValueOnce({ status: 'set-up-again' })
+    .mockResolvedValueOnce({ status: 'ready', editor, text: null })
+    .mockResolvedValueOnce({ status: 'finish-save' })
+    .mockResolvedValueOnce({ status: 'recorded', editor })
+    .mockRejectedValueOnce('unavailable');
+  const port = createCompanyNotePort(call, work => work(companyEntry), document, vi.fn());
+  const view = new AbortController().signal;
+  const target = { kind: 'company', evidence } as const;
+  expect(await port.open(target, view)).toEqual({ status: 'set-up-again' });
+  expect(await port.recover('set-up', target, view)).toEqual({ status: 'ready', editor, text: null });
+  expect(await port.recover('finish', target, view)).toEqual({ status: 'finish-save' });
+  expect(await port.recover('set-up', target, view)).toEqual({ status: 'not-confirmed' });
+  expect(await port.recover('set-up', target, view)).toEqual({ status: 'not-confirmed' });
+  expect(call.mock.calls).toEqual(['open-company', 'set-up', 'finish-save', 'set-up', 'set-up'].map(action =>
+    ['visit_company_note', { input: { entry: companyEntry, action, evidence } }]));
+});

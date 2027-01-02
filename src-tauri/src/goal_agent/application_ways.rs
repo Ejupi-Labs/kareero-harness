@@ -3,7 +3,7 @@
 use super::{
     companion_application::State as FormState,
     companion_delivery::{self, PacketContextInput},
-    gmail_mandate, history,
+    delivery_reports, gmail_mandate, history,
     store::Store,
     tools,
     types::{AgentError, DeliveryStatus, Result, Session, unavailable},
@@ -19,6 +19,7 @@ use crate::{
     vacancy_assessment::{
         EvidenceSource, is_manual_source, official_observation::OfficialIdentity,
     },
+    vacancy_store::VacancyStore,
 };
 use provider_connections::gmail;
 use rusqlite::{Connection, params};
@@ -162,6 +163,9 @@ pub(crate) enum Listed {
         #[serde(flatten)]
         sent: Sent,
         packet: Operation,
+        /// Kareero did not submit this form, so Today does not list it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        filled_only: bool,
     },
     Unlisted(Sent),
     ImportedHistory,
@@ -281,16 +285,23 @@ pub(crate) fn describe(
         Ok(_) => PortalAttempt::None,
         Err(_) => PortalAttempt::Unreadable,
     };
+    // Asked first: a saved job which cannot be read says nothing about the
+    // documents, and nothing below may open a store of 0 bytes.
+    let readable = !in_job_store(source) || VacancyStore::new(root).can_read(goal, vacancy);
     let (gmail, form, state) = match &saved {
         Saved::Documents(receipt) => (
-            documents_gmail(root, receipt),
-            documents_form(root, receipt, browser),
+            if readable {
+                documents_gmail(root, receipt)
+            } else {
+                Gmail::Unreadable
+            },
+            documents_form(root, receipt, readable, browser),
             Portal::NotOffered,
         ),
         Saved::Version(version) => (
-            version_gmail(root, version),
+            version_gmail(root, version, readable),
             Form::NotOffered,
-            version_portal(root, version),
+            version_portal(root, version, readable),
         ),
     };
     Ok(ApplicationWays {
@@ -320,6 +331,12 @@ pub(crate) fn open_posting(
         .posting_address()
         .ok_or(AgentError::new("source_unavailable"))?;
     open(&address).map_err(|_| AgentError::new("open_unavailable"))
+}
+
+/// Whether the record of this job is kept with the saved vacancies. A browser
+/// or typed listing has its own.
+fn in_job_store(source: &EvidenceSource) -> bool {
+    source.browser_observation.is_none() && !is_manual_source(source)
 }
 
 enum Withdrawn {
@@ -451,6 +468,7 @@ fn documents_gmail(root: &Path, receipt: &documents::Receipt) -> Gmail {
 fn documents_form(
     root: &Path,
     receipt: &documents::Receipt,
+    readable: bool,
     browser: impl FnOnce() -> Browser,
 ) -> Form {
     let Ok(Scope::Campaign(campaign_id)) = receipt.scope() else {
@@ -482,8 +500,13 @@ fn documents_form(
         row.binding.reference.campaign_id == campaign_id
             && row.binding.assessment_id == assessment
             && row.binding.packet == receipt.operation
+            // A stopped form was not sent, so a new one can follow.
+            && !matches!(row.state, FormState::Stopped | FormState::PlacementStopped)
     }) {
         return Form::AttemptRecorded;
+    }
+    if !readable {
+        return Form::Unreadable;
     }
     match receipt.files(root) {
         Ok(_) => {}
@@ -543,6 +566,32 @@ fn documents_form(
     if !takes_form {
         return Form::NoneSupported;
     }
+    // An inspected form is put to the host's own question.
+    if let (Some(reference), Some(inspection_id)) = (context.reference, context.inspection_id) {
+        let selection = companion_delivery::Selection {
+            reference,
+            assessment_id: assessment,
+            inspection_id,
+            packet: companion_delivery::Packet {
+                packet_version_id: receipt.operation.packet_version_id,
+                review_digest: receipt.operation.review_digest.clone(),
+            },
+        };
+        match companion_delivery::hosted_route(root, &selection) {
+            Ok(_) => {}
+            Err(refusal) if refusal.code == "unsupported_form" => return Form::NoneSupported,
+            // The inspection no longer holds, so the form is inspected again.
+            Err(refusal) if refusal.code == "application_review_changed" => {
+                return match browser {
+                    Browser::Paired => Form::ToInspect,
+                    Browser::NotPaired => Form::NeedsSetup,
+                    Browser::Unsupported => Form::UnsupportedHere,
+                    Browser::Unknown => Form::Unreadable,
+                };
+            }
+            Err(_) => return Form::Unreadable,
+        }
+    }
     match browser {
         Browser::Unsupported => Form::UnsupportedHere,
         Browser::Unknown => Form::Unreadable,
@@ -552,13 +601,16 @@ fn documents_form(
     }
 }
 
-fn version_gmail(root: &Path, version: &PacketVersion) -> Gmail {
+pub(super) fn version_gmail(root: &Path, version: &PacketVersion, readable: bool) -> Gmail {
     let source = &version.reviewed.source;
     if is_manual_source(source) {
         return Gmail::TypedListing;
     }
     if source.official_source.is_some() {
         return Gmail::CampaignPacketNeeded;
+    }
+    if !readable {
+        return Gmail::Unreadable;
     }
     match tools::documents(
         root,
@@ -572,13 +624,15 @@ fn version_gmail(root: &Path, version: &PacketVersion) -> Gmail {
     }
 }
 
-fn version_portal(root: &Path, version: &PacketVersion) -> Portal {
+fn version_portal(root: &Path, version: &PacketVersion, readable: bool) -> Portal {
     if is_manual_source(&version.reviewed.source) {
         return Portal::TypedListing;
     }
     match controlled_portal::pairing(root) {
         PortalPairing::Missing => Portal::NotPaired,
         PortalPairing::Damaged => Portal::Damaged,
+        // Not offered: nothing here says that the documents changed.
+        PortalPairing::Paired if !readable => Portal::NotOffered,
         PortalPairing::Paired
             if application_packet::validate_delivery_source(root, version).is_err() =>
         {
@@ -599,7 +653,8 @@ struct Row {
 #[derive(Default)]
 struct History {
     rows: Vec<Row>,
-    forms: Vec<(String, Operation)>,
+    /// Each with whether Kareero did not submit it.
+    forms: Vec<(String, Operation, bool)>,
     imported: bool,
     incomplete: bool,
 }
@@ -622,6 +677,10 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
         .filter(|item| !found.rows.iter().any(|row| row.attempt == item.attempt_id))
         .collect::<Vec<_>>()
     {
+        if cut_job_store(root) {
+            complete = false;
+            continue;
+        }
         let packet = application_packet::get(
             root,
             &VersionId {
@@ -647,6 +706,7 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
         }
     }
     let goals = GoalStore::new(root);
+    let test_portal_listed = controlled_portal::lists_attempts(root);
     let mut applications: Vec<_> = found
         .rows
         .into_iter()
@@ -663,13 +723,16 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
                 Listed::GmailApprovals(sent)
             } else if row.mail {
                 Listed::GoalApplications(sent)
-            } else if let Some((_, packet)) = found.forms.iter().find(|(id, _)| *id == row.attempt)
+            } else if let Some((_, packet, filled_only)) =
+                found.forms.iter().find(|(id, ..)| *id == row.attempt)
             {
                 Listed::FormPage {
                     sent,
                     packet: packet.clone(),
+                    filled_only: *filled_only,
                 }
-            } else if portal.iter().any(|item| item.attempt_id == row.attempt) {
+            } else if test_portal_listed && portal.iter().any(|item| item.attempt_id == row.attempt)
+            {
                 Listed::TestPortalApplications(sent)
             } else {
                 Listed::Unlisted(sent)
@@ -683,6 +746,11 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
         applications,
         complete,
     }
+}
+
+/// A store of saved vacancies cut to nothing, which opening would set up.
+fn cut_job_store(root: &Path) -> bool {
+    std::fs::metadata(root.join("goal-vacancies.sqlite3")).is_ok_and(|file| file.len() == 0)
 }
 
 fn same_job(job: &Job, other: &Job) -> bool {
@@ -712,6 +780,18 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             })
         })? {
             found.rows.push(row?);
+        }
+        // A form which may have been submitted, without the reservation.
+        for (goal, attempt) in delivery_reports::sent_forms(db, posting, &job.addresses)? {
+            if !found.rows.iter().any(|row| row.attempt == attempt) {
+                found.rows.push(Row {
+                    attempt,
+                    goal,
+                    mail: false,
+                    confirmed: false,
+                    approval: false,
+                });
+            }
         }
         match history::check_delivery(db, posting.unwrap_or_default(), job.publication.as_deref()) {
             Ok(()) => {}
@@ -786,7 +866,10 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             .into_iter()
             .find(|form| form.attempt_id.to_string() == row.attempt)
         {
-            found.forms.push((row.attempt.clone(), form.binding.packet));
+            let filled_only = !matches!(form.state, FormState::Uncertain | FormState::Confirmed);
+            found
+                .forms
+                .push((row.attempt.clone(), form.binding.packet, filled_only));
         }
     }
     Ok(())

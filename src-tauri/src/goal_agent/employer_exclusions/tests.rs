@@ -711,6 +711,24 @@ fn nothing_hands_an_application_over_without_claiming_it() {
             ("goal_agent/history.rs", 2),
         ],
     );
+    // A browser form claims the reservation made when it was filled, and a
+    // person's report keeps one for a form which may already have been sent.
+    check(
+        "claim_filled_form(",
+        "",
+        &[
+            ("goal_agent/companion_application.rs", 1),
+            ("goal_agent/history.rs", 1),
+        ],
+    );
+    check(
+        "reserve_form(",
+        "",
+        &[
+            ("goal_agent/companion_application.rs", 1),
+            ("goal_agent/history.rs", 2),
+        ],
+    );
     check(
         "claim_portal(",
         "",

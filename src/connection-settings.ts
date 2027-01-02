@@ -80,6 +80,7 @@ const secretKind = (action: ConnectionAction): SecretKind | null => action.kind 
 type Failures = Partial<Record<ActionResult['outcome'], string>> & Record<Exclude<NewConnectionFailure, 'no_browser' | 'client_refused' | 'google_unreachable'>, string>;
 const inStore = 'in your computer’s password store, under a name containing com.ejupilabs.kareero.connections';
 const keepOthers = 'Your other connections use similar names, so keep their entries.';
+const unusedEntryNote = `An unused entry may remain ${inStore}. Kareero was stopped, or could not remove it, while it saved a connection. It tries again when you next change a connection, so unlock your password store before you do. ${keepOthers}`;
 const noStore = 'On Linux this means your desktop’s password store is not running or has no default keyring. Set that up, then choose Set up to try again.';
 const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConnectionFailure, string>} = {
   'api-key': {
@@ -92,7 +93,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     entry_unavailable: 'Kareero could not open its window for your key, so OpenAI was not connected. Keep Kareero’s window open and choose Set up to try again.',
     refused: 'Kareero refused this setup, so OpenAI was not connected. Choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so OpenAI was not connected. You can set up a local AI model instead.',
-    left_in_store: `Kareero could not remove what it had just saved, and could not confirm that OpenAI was connected. If the connections are shown without a new OpenAI connection, an unused entry with your key may remain ${inStore}. ${keepOthers} Unlock the store and delete it there, then choose Set up to try again.`,
+    left_in_store: `Kareero could not confirm that OpenAI was connected. It could not remove what it had just saved, or it kept it on purpose. If the connections are shown without a new OpenAI connection, an unused entry with your key may remain ${inStore}. ${keepOthers} Unlock the store and delete it there, then choose Set up to try again.`,
     unavailable: 'OpenAI was not connected, and Kareero could not find out why.',
   },
   gmail: {
@@ -109,7 +110,7 @@ const connectionFailures: {'api-key': Failures; gmail: Failures & Record<NewConn
     client_refused: 'Google refused to finish the sign-in, so Gmail was not connected. Check that the client is a Desktop app, that the client ID is complete, and that you entered its client secret. If you no longer have the secret, add a new one on the client’s page at Google. Then choose Set up to try again.',
     google_unreachable: 'Google could not be reached or could not finish the sign-in just now. Gmail was not connected. Check your internet connection, then choose Set up to try again.',
     unsupported: 'Kareero cannot make this connection on this computer, so Gmail was not connected. Check for a newer version of Kareero.',
-    left_in_store: `Kareero could not remove what it had just saved, and could not confirm that Gmail was connected. If the connections are shown without a new Gmail connection, an unused entry with your client secret or Google’s permission may remain ${inStore}. ${keepOthers} Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
+    left_in_store: `Kareero could not confirm that Gmail was connected. It could not remove what it had just saved, or it kept it on purpose. If the connections are shown without a new Gmail connection, an unused entry with your client secret or Google’s permission may remain ${inStore}. ${keepOthers} Unlock the store and delete it there. A permission you already gave may also remain in your Google Account.`,
     unavailable: 'Gmail was not connected, and Kareero could not find out why.',
   },
 };
@@ -257,6 +258,8 @@ export function createConnectionSettings(options: {
   // What a person chose for a connection which has not succeeded, so Set up can show it again.
   const drafts = new Map<ConnectionKind, {model: string; clientId: string; useNativeClientSecret: boolean}>();
   let secretEntry: SecretEntry | null = null, stopping = false;
+  // Whether a stopped connection may have left an entry in the password store.
+  let unusedEntry = false;
   let invalidField: 'model' | 'port' | 'clientId' | null = null;
   let nativeConfirm: {action: 'disconnect' | 'revoke'; entry: NativeConnectionStatus} | null = null;
   let nativePending: {requestId: string; action: ConnectionAction} | null = null;
@@ -267,7 +270,7 @@ export function createConnectionSettings(options: {
   // Whether this page's own sign-in waits for Google, and the sign-in found running which was stopped.
   let googleWaiting = false, signInTimer: ReturnType<typeof setTimeout> | null = null, stoppedSignIn: string | null = null;
   // What a settled action which this page did not start came to.
-  let recoveredNotice = '';
+  let recoveredNotice = '', recoveredResult: ActionResult | null = null;
   let catalogState: 'currentOrAbsent' | 'legacyReconnectionRequired' | 'unavailable' = options.service.native ? 'unavailable' : 'currentOrAbsent';
   let legacyConfirmation = false;
   // Whether the shown inventory was read from connections in an older format.
@@ -357,7 +360,7 @@ export function createConnectionSettings(options: {
     const acknowledge = ((nativePending && resolvedNative) || recoveryId) && inventoryReviewed && !stillRunning() ? button(acknowledging ? 'Saving review…' : 'I reviewed the connections', 'native-ack', undefined, acknowledging) : '';
     const stop = stoppable() ? `<div class="actions form-actions">${button('Stop sign-in', 'native-stop', undefined, stopping)}</div>` : '';
     const legacy = catalogState === 'legacyReconnectionRequired' ? `<section class="feedback" aria-labelledby="connection-legacy-heading"><h2 id="connection-legacy-heading">Older connections need a new setup</h2><p>The old connection records and vault entries will be kept. Preparing reconnection disables old connections and requires new setup; it does not reuse credentials or revoke provider access.</p>${!legacyConfirmation ? button('Review reconnection', 'legacy-review', undefined, controlsBlocked) : `<div class="actions form-actions">${button('Prepare reconnection', 'legacy-confirm', undefined, controlsBlocked)}${button('Keep older connections', 'legacy-cancel', undefined, controlsBlocked)}</div>`}</section>` : '';
-    const markup = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p>${message.startsWith(refusedInTerminal) ? commandLines(gmailAction, gmailReplace) : ''}${stop}</div>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
+    const markup = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p>${message.startsWith(refusedInTerminal) ? commandLines(gmailAction, gmailReplace) : ''}${stop}</div>` : ''}${unusedEntry ? `<p class="supporting">${unusedEntryNote}</p>` : ''}${legacy}<div class="connection-list">${rows}</div></section>`;
     renderConnections(host, markup, !!options.letterModelTest);
     savedModels?.render(host, data?.entries ?? []);
     options.letterModelTest?.render(host);
@@ -376,6 +379,21 @@ export function createConnectionSettings(options: {
     }
     if ((resolvedResult.outcome === 'disconnected' || resolvedResult.outcome === 'revoked') && (nativePending.action.kind === 'disconnect' || nativePending.action.kind === 'revoke')) { const id = nativePending.action.id; return !value.entries.some(row => row.id === id); }
     return true;
+  };
+  // What is certain of a result while the list cannot show what is saved.
+  const knownWithoutList = () => {
+    const outcome = (resolvedResult ?? recoveredResult)?.outcome;
+    if (outcome === 'not_started') return ` ${resultMessages.not_started}`;
+    const kept = outcome?.endsWith('left_in_store')
+      ? ` An entry may remain ${inStore}: Kareero could not remove it, or kept it on purpose. Delete nothing there until the connections are shown again.` : '';
+    return kept + (outcome?.startsWith('revocation_unconfirmed') ? ' Google did not confirm the revocation, so remove Kareero’s access in your Google Account.' : '');
+  };
+  // Asked beside the list, so that it never holds the list back.
+  const readUnusedEntry = async (serial: number) => {
+    const found = await options.service.native?.unusedEntry?.();
+    if (disposed || serial !== readSerial || found === undefined || found === unusedEntry) return;
+    unusedEntry = found; render();
+    if (found) announce(unusedEntryNote);
   };
   const refresh = async (allowBusy = false, callerAnnounces = false) => {
     if (disposed || loading || (markerReading && !allowBusy) || (busy && !uncertain && !allowBusy)) return false;
@@ -407,10 +425,16 @@ export function createConnectionSettings(options: {
     finally { if (readTimer) clearTimeout(readTimer); }
     if (disposed || serial !== readSerial || owner !== epoch) return false;
     loading = false; catalogState = catalog;
+    void readUnusedEntry(serial);
     if (catalog === 'legacyReconnectionRequired') {
       olderInventory = true;
       data = result; inventoryReviewed = !!result && (!!recoveryId || resolvedNative) && agreesWithResult(result); uncertain = !result || actionUnconfirmed || busy || !markerReady;
-      message = !result ? 'Older connection status is unavailable. Try again.' : uncertain ? 'A previous action needs review. Older connections require new setup.' : 'Older connections need a new setup.';
+      // A known result is said here too, as beside the current list.
+      const known = resolvedNative ? notice : recoveryState === 'settled' ? recoveredNotice : '';
+      message = !result ? 'Older connection status is unavailable. Try again.' + knownWithoutList()
+        : resolvedNative && !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.'
+        : known ? known + ' Review the current connections before continuing.'
+        : uncertain ? 'A previous action needs review. Older connections require new setup.' : 'Older connections need a new setup.';
       render(); announce(message); return !!result;
     }
     if (result) {
@@ -423,7 +447,7 @@ export function createConnectionSettings(options: {
         : recoveredNotice && recoveryState === 'settled' ? recoveredNotice + ' Review the current connections before continuing.'
         : uncertain ? 'Status refreshed. The previous action remains unconfirmed.' : 'Connection status updated.';
     }
-    else { uncertain = true; message = 'Connection status is unavailable. Try again.'; }
+    else { uncertain = true; message = 'Connection status is unavailable. Try again.' + knownWithoutList(); }
     render();
     // The page which shows a known result announces it once, after this read.
     if (!callerAnnounces) announce(message);
@@ -462,7 +486,7 @@ export function createConnectionSettings(options: {
     acknowledging = false;
     if (nativePending?.requestId !== requestId && recoveryId !== requestId) { render(); return; }
     if (!acknowledged) { markerReady = false; uncertain = true; message = 'The review could not be confirmed. Check the previous action again.'; render(); announce(message); return; }
-    nativePending = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; resolvedNative = false; resolvedResult = null;
+    nativePending = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; recoveredResult = null; resolvedNative = false; resolvedResult = null;
     markerReady = true; busy = false; uncertain = false; actionUnconfirmed = false; inventoryReviewed = false;
     message = automatic ? visibleMessage : knownResult ? visibleMessage + ' You can make another change.' : recovered ? recovered + ' You can make another change.' : 'The previous action remains unconfirmed. Current connections were reviewed; you can start a new action.'; render(); if (!automatic) announce(message);
   };
@@ -482,14 +506,27 @@ export function createConnectionSettings(options: {
     if (disposed || owner !== epoch) return;
     markerReading = false; stopping = false;
     if (latest.state === 'none') {
-      nativePending = null; resolvedNative = false; resolvedResult = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; busy = false; actionUnconfirmed = false; uncertain = false; markerReady = true;
-      await refresh(true); return;
+      // A known result is kept until the list has been shown beside it. Without
+      // the list, this button stays and what is certain stays said. A list which
+      // disagrees is said instead of the result.
+      const known = resolvedResult ? notice : recoveredNotice;
+      let disagrees = false;
+      if (known) {
+        const read = await refresh(true, true);
+        if (disposed || owner !== epoch) return;
+        if (!read) { announce(message); return; }
+        disagrees = resolvedNative && !inventoryReviewed;
+      }
+      nativePending = null; resolvedNative = false; resolvedResult = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; recoveredResult = null; busy = false; actionUnconfirmed = false; uncertain = false; markerReady = true;
+      if (!known) { await refresh(true); return; }
+      inventoryReviewed = false; if (!disagrees) message = known; render(); announce(message); return;
     }
-    if (latest.state === 'unavailable') { recoveryState = 'unavailable'; uncertain = true; message = 'Could not check the previous connection action. Try checking again.'; render(); announce(message); return; }
+    if (latest.state === 'unavailable') { recoveryState = 'unavailable'; uncertain = true; message = 'Could not check the previous connection action. Try checking again.' + knownWithoutList(); render(); announce(message); return; }
     if (nativePending && nativePending.requestId !== latest.requestId) { uncertain = true; message = 'The previous action could not be matched. Check again.'; render(); announce(message); return; }
     recoveryId = latest.requestId; recoveryState = latest.state; uncertain = true; actionUnconfirmed = true;
     if (latest.state === 'waiting' && nativePending) googleWaiting = true;
-    recoveredNotice = latest.state === 'settled' && !nativePending ? recoveredText(latest.result) : '';
+    recoveredResult = latest.state === 'settled' && !nativePending ? latest.result : null;
+    recoveredNotice = recoveredResult ? recoveredText(recoveredResult) : '';
     const read = await refresh(true);
     if (disposed || owner !== epoch || !read) return;
     // A known result keeps what the read said about it.
@@ -504,6 +541,7 @@ export function createConnectionSettings(options: {
     configured:'Connection configured.', connected:'Gmail connection authorized.', disconnected:'Connection disconnected on this device.',
     revoked:'Google access revoked and local connection disabled.', revocation_unconfirmed:'Local connection disabled. Google revocation could not be confirmed.',
     prepared:'Older connections were disabled. Set up a new connection when you are ready.',
+    not_started:'Kareero could not use its own record of connection changes, so it did not make this change. Check that this computer’s disk has free space and can be written to, then try again.',
     cancelled:'No change was confirmed.', expired:'The authorization expired. Review the connection before trying again.',
     refused:'The connection action was refused.', unsupported:'This connection action is not supported on this device.',
     unavailable:'The connection service is unavailable.', connection_changed:'The connection changed. Review its current status.', busy:'Another connection action is in progress.',
@@ -519,7 +557,7 @@ export function createConnectionSettings(options: {
     if (result.outcome === 'cancelled') return 'The previous connection action was cancelled.';
     const revocation = removalFailure('revoke', result.outcome);
     if (result.outcome.endsWith('_left_in_store') && revocation) return revocation;
-    if (result.outcome === 'left_in_store') return `The previous connection action could not remove a secret. An entry may remain ${inStore}.`;
+    if (result.outcome === 'left_in_store') return `The previous connection action may have left a secret. An entry may remain ${inStore}: Kareero could not remove it, or kept it on purpose.`;
     return resultMessages[result.outcome] ?? 'The previous connection action did not finish. A new connection was not made and nothing was removed.';
   };
   // Asks until the sign-in waits for Google, when Stop sign-in has something to
@@ -546,7 +584,7 @@ export function createConnectionSettings(options: {
     };
     const newKind = secretKind(pending.action);
     // A new OpenAI or Gmail connection has its own sentence for each cause its card can have.
-    const failures = newKind ? ['connection_changed', 'busy'] : ['cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
+    const failures = newKind ? ['connection_changed', 'busy', 'not_started'] : ['not_started', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
     const failure = pending.action.kind === 'gmail' && result.outcome === 'client_refused' ? googleRefusal(pending.action.useNativeClientSecret)
       : newKind ? connectionFailures[newKind][result.outcome]
       : pending.action.kind === 'disconnect' || pending.action.kind === 'revoke' ? removalFailure(pending.action.kind, result.outcome) : undefined;
@@ -584,7 +622,7 @@ export function createConnectionSettings(options: {
     ++readSerial; loading = false;
     const read = await refresh(true, true);
     if (disposed || nativePending !== pending || owner !== epoch) return;
-    message = !read ? 'The action returned a result, but connection status could not be refreshed.' : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (reviewNeeded ? ' Review the current connections before continuing.' : ''); render(); announce(message);
+    message = !read ? 'The action returned a result, but connection status could not be refreshed.' + knownWithoutList() : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (reviewNeeded ? ' Review the current connections before continuing.' : ''); render(); announce(message);
     if (read && inventoryReviewed && !reviewNeeded && host) await acknowledgeMarker(pending.requestId, true);
   };
   const startNative = (action: ConnectionAction) => {
@@ -593,7 +631,7 @@ export function createConnectionSettings(options: {
     let requestId: string;
     try { requestId = (options.makeRequestId ?? (() => crypto.randomUUID()))(); } catch { message = 'Could not start this action safely.'; render(); return; }
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) { message = 'Could not start this action safely.'; render(); return; }
-    const pending = {requestId, action}; nativePending = pending; stopping = false; googleWaiting = false; recoveredNotice = ''; busy = true; markerReady = false; resolvedNative = false; resolvedResult = null; inventoryReviewed = false; editor = null; nativeConfirm = null; legacyConfirmation = false;
+    const pending = {requestId, action}; nativePending = pending; stopping = false; googleWaiting = false; recoveredNotice = ''; recoveredResult = null; busy = true; markerReady = false; resolvedNative = false; resolvedResult = null; inventoryReviewed = false; editor = null; nativeConfirm = null; legacyConfirmation = false;
     message = waitingText(action); render('feedback'); announce(message);
     timer = setTimeout(() => { if (nativePending !== pending || disposed) return; uncertain = true; actionUnconfirmed = true; message = 'The action is not yet confirmed. Check the same action before making another change.'; render(); announce(message); }, options.deadlineMs ?? (waitsForPerson(action) ? personWaitMs : answerWaitMs));
     void native.act(requestId, action).then(result => {

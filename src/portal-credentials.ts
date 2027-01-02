@@ -68,6 +68,8 @@ export function createPortalCredentialSettings(options: {
   let searchDraft = '';
   let cursor: string | null = null;
   let previous: (string | null)[] = [];
+  // Whether the last reading of the list failed.
+  let unread = false;
 
   function button(label: string, action: string, id = '', secondary = false, disabled = busy) {
     return '<button type="button" class="button ' + (secondary ? 'button-secondary' : 'button-primary')
@@ -225,6 +227,7 @@ export function createPortalCredentialSettings(options: {
     work: () => Promise<T>,
     success: (value: T) => string,
     focusAfter = 'feedback',
+    failed = safeError,
   ) {
     if (busy || !host) return;
     const owner = generation;
@@ -237,7 +240,7 @@ export function createPortalCredentialSettings(options: {
       message = success(value);
     } catch (reason) {
       if (owner !== generation) return;
-      message = safeError(reason);
+      message = failed(reason);
       if (reason === 'uncertain') {
         editor = null;
         try {
@@ -263,6 +266,7 @@ export function createPortalCredentialSettings(options: {
   }
   function navigate(query: string, after: string | null, history: (string | null)[], initial = false) {
     void run(() => service.list({ search: query, cursor: after }), data => {
+      unread = false;
       inventory = data;
       search = query;
       searchDraft = query;
@@ -271,7 +275,12 @@ export function createPortalCredentialSettings(options: {
       editor = null;
       return initial ? '' : data.entries.length ? `Showing page ${history.length + 1}.`
         : emptyInventoryMessage();
-    }, initial ? 'heading' : 'feedback');
+    }, initial ? 'heading' : 'feedback', reason => {
+      // A start ends a save which was stopped while Kareero stayed open.
+      const again = unread && safeError(reason) === errors.unavailable;
+      unread = true;
+      return safeError(reason) + (again ? ' If it still cannot be read, close Kareero and open it again.' : '');
+    });
   }
 
   async function click(event: MouseEvent) {
@@ -433,6 +442,7 @@ export function createPortalCredentialSettings(options: {
     searchDraft = '';
     cursor = null;
     previous = [];
+    unread = false;
   }
 
   return {

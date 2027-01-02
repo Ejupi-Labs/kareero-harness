@@ -875,6 +875,11 @@ mod tests {
 
     /// Inspect the application form of a job, as the paired reader reports it.
     fn inspect(root: &Path, reference: Reference, assessment_id: Uuid) {
+        inspect_posting_to(root, reference, assessment_id, POST);
+    }
+
+    /// The same for a form which posts to `action`.
+    fn inspect_posting_to(root: &Path, reference: Reference, assessment_id: Uuid, action: &str) {
         let selection = json!({"version":1,"reference":reference,"assessmentId":assessment_id});
         let mut start = selection.clone();
         start["requestId"] = json!(Uuid::new_v4());
@@ -884,7 +889,7 @@ mod tests {
             panic!("expected one inspection")
         };
         claim_navigation(root, &lease).unwrap();
-        let form: Form = serde_json::from_value(json!({"action":POST,"fields":[
+        let form: Form = serde_json::from_value(json!({"action":action,"fields":[
             {"kind":"email","required":true},{"kind":"file","required":true}]}))
         .unwrap();
         finish(root, *lease, Outcome::Observed, Some(form)).unwrap();
@@ -976,12 +981,36 @@ mod tests {
                 std::fs::write(&path, saved).unwrap();
             }
 
-            // Without the saved vacancy neither way passes the packet check.
+            // A saved job which cannot be read is not changed documents, and the
+            // read leaves its store as it is, also one cut to nothing.
             let vacancies = root.join("goal-vacancies.sqlite3");
-            let hidden = root.join("goal-vacancies.hidden");
-            std::fs::rename(&vacancies, &hidden).unwrap();
-            assert!(form(Browser::Paired) == ways::Form::DocumentsChanged);
-            std::fs::rename(&hidden, &vacancies).unwrap();
+            let saved = std::fs::read(&vacancies).unwrap();
+            for broken in [Some(&b"not a store"[..]), Some(&[]), None] {
+                match broken {
+                    Some(bytes) => std::fs::write(&vacancies, bytes).unwrap(),
+                    None => std::fs::remove_file(&vacancies).unwrap(),
+                }
+                let read = ways(root, &packet, Browser::Paired);
+                assert!(read.gmail == Gmail::Unreadable);
+                assert!(read.form == ways::Form::Unreadable);
+                std::fs::write(&vacancies, &saved).unwrap();
+            }
+
+            // A paused or revoked plan allows no form, a resumed one does again.
+            let control = |revision: i64, action: &str| {
+                let input = stored(
+                    &json!({"version":1,"requestId":Uuid::new_v4(),"goalId":reference.goal_id,
+                        "campaignId":reference.campaign_id,"expectedRevision":1,
+                        "expectedControlRevision":revision,"action":action})
+                    .to_string(),
+                )
+                .unwrap();
+                crate::campaign::worker::change(root, input, now()).unwrap();
+            };
+            control(0, "pause");
+            assert!(form(Browser::Paired) == ways::Form::SearchPlanInactive);
+            control(1, "resume");
+            assert!(form(Browser::Paired) == ways::Form::Ready);
 
             // A later revision of the search plan allows no form.
             let db = open(root, false).unwrap().unwrap();
@@ -1015,6 +1044,56 @@ mod tests {
             let read = ways(root, &packet, Browser::Paired);
             assert!(read.gmail == Gmail::VacancyChanged);
             assert!(read.form == ways::Form::VacancyChanged);
+
+            control(2, "revoke");
+            assert!(form(Browser::Paired) != ways::Form::Ready);
+        });
+    }
+
+    #[test]
+    fn an_inspected_form_which_posts_elsewhere_is_answered_as_the_host_answers_it() {
+        use crate::reviewed_application::{self as delivery, Packet, Selection};
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let job = FixtureJob {
+                apply: POST,
+                ..LEVER_JOB
+            };
+            let (reference, assessment_id) = saved_job(root, &job).await;
+            let packet = saved_documents(root, reference, assessment_id, "synthetic.pdf");
+            inspect_posting_to(root, reference, assessment_id, &format!("{POST}/elsewhere"));
+            for browser in EVERY_BROWSER {
+                assert!(ways(root, &packet, browser).form == ways::Form::NoneSupported);
+            }
+            let context = delivery::packet_context(
+                root,
+                delivery::PacketContextInput {
+                    goal_id: reference.goal_id,
+                    campaign_id: reference.campaign_id,
+                    assessment_id,
+                    packet: Packet {
+                        packet_version_id: packet.packet_version_id,
+                        review_digest: packet.review_digest.clone(),
+                    },
+                },
+            )
+            .unwrap();
+            let refusal = delivery::hosted_route(
+                root,
+                &Selection {
+                    reference,
+                    assessment_id,
+                    inspection_id: context.inspection_id.unwrap(),
+                    packet: Packet {
+                        packet_version_id: packet.packet_version_id,
+                        review_digest: packet.review_digest.clone(),
+                    },
+                },
+            )
+            .err()
+            .unwrap();
+            assert_eq!(refusal.code, "unsupported_form");
         });
     }
 
@@ -1058,6 +1137,8 @@ mod tests {
         GoalsLostSubmitting,
         /// The provider's confirmation cannot be saved.
         ConfirmationNotSaved,
+        /// Forms are filled, stopped and submitted in every order.
+        FilledForms,
     }
 
     fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<Journey>) {
@@ -1159,6 +1240,11 @@ mod tests {
     fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
         exercise_official_channel(Some(Journey::Confirmed));
         exercise_official_channel(Some(Journey::UnmatchedReceipt));
+    }
+
+    #[test]
+    fn a_filled_form_keeps_its_job_reserved_until_the_person_answers() {
+        exercise_official_channel(Some(Journey::FilledForms));
     }
 
     #[test]
@@ -1334,6 +1420,10 @@ mod tests {
         crate::goal_agent::tests::allow_employer_again(root, reference.goal_id, excluded);
         #[cfg(target_os = "linux")]
         assert_ne!(open_form(), "employer_excluded");
+        if journey == Journey::FilledForms {
+            crate::goal_agent::tests::filled_forms::exercise(root, &selection, &form, &choices);
+            return;
+        }
         assert!(
             ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
         );

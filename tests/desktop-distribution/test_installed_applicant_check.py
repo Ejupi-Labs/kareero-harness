@@ -103,6 +103,107 @@ class RouteReceiptTests(unittest.TestCase):
                 app.close.assert_called_once_with()
                 self.assertEqual(app.create_fact.call_count, int(route == "existing-fact"))
 
+    def test_a_confirmation_which_is_not_seen_keeps_its_reason_and_says_what_was_there(self):
+        for route in check.ROUTES:
+            with self.subTest(route=route), tempfile.TemporaryDirectory() as temporary:
+                config, workspace = Path(temporary) / "config", Path(temporary) / "data"
+                control = config / check.APPLICATION / "applicant-enrollment"
+                app = Mock(viewport={"width": 960, "height": 700}, confirm_pressed=None, sentences_seen={})
+                app.open_setup.return_value = True
+                app.confirmation_shown.return_value = ("not-yet-confirmed", True)
+
+                def refuse():
+                    app.confirm_pressed = check.time.time()
+                    app.sentences_seen["not-yet-confirmed"] = app.confirm_pressed + 10
+                    control.mkdir(parents=True)
+                    (control / "original.json").write_bytes(b"synthetic")
+                    raise check.CheckFailure("enrollment-unavailable")
+
+                app.confirm_applicant.side_effect = refuse
+                desktop = MagicMock()
+                desktop.__enter__.return_value = desktop
+                desktop.launch.return_value.__enter__.return_value = app
+                module = SimpleNamespace(Desktop=Mock(return_value=desktop))
+                receipt = check.new_receipt(route, PINS)
+                with patch.dict(sys.modules, {"installed_applicant_window": module}), \
+                        patch.dict(check.os.environ, {"XDG_CONFIG_HOME": str(config),
+                                                      "XDG_DATA_HOME": str(workspace)}), \
+                        patch.multiple(check, account_preflight=Mock(return_value=Path(temporary)),
+                                       install_package=Mock(return_value=Path(temporary) / "kareero"),
+                                       absent_enrollment=Mock(), fact_evidence=Mock(return_value="e" * 64),
+                                       leave_shared_folder=Mock(), private_object=Mock()), \
+                        self.assertRaises(check.CheckFailure) as failure:
+                    check.prove_route(SimpleNamespace(route=route), PINS, receipt)
+                self.assertEqual(failure.exception.reason, "enrollment-unavailable")
+                seen = receipt["confirmation"]
+                self.assertEqual((seen["sentence"], seen["inView"], seen["step"]),
+                                 ("not-yet-confirmed", True, "enrollment-started"))
+                self.assertEqual(seen["shownMs"], 10_000)
+                self.assertIs(type(seen["writtenMs"]), int)
+                receipt.update(outcome="FAIL", reason=failure.exception.reason)
+                self.assertEqual(check.valid_receipt(receipt, route, PINS, 0), receipt)
+
+    def test_recording_a_confirmation_never_changes_what_the_route_says(self):
+        unreadable = RuntimeError("synthetic")
+        cases = (("passed", None, None, None, "confirmed-writing-ready"),
+                 ("page not readable", "enrollment-unavailable", unreadable, None, "page-not-readable"),
+                 ("records not readable", "enrollment-unavailable", None, unreadable, None))
+        for case, reason, page_error, step_error, sentence in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                app = Mock(viewport={"width": 960, "height": 700}, confirm_pressed=None, sentences_seen={})
+                app.open_setup.return_value = True
+                app.confirmation_shown.return_value = ("confirmed-writing-ready", True)
+                app.confirmation_shown.side_effect = page_error
+                app.close.side_effect = check.CheckFailure("window-close-timeout")
+
+                def press():
+                    app.confirm_pressed = check.time.time()
+                    if reason:
+                        raise check.CheckFailure(reason)
+
+                app.confirm_applicant.side_effect = press
+                desktop = MagicMock()
+                desktop.__enter__.return_value = desktop
+                desktop.launch.return_value.__enter__.return_value = app
+                module = SimpleNamespace(Desktop=Mock(return_value=desktop))
+                receipt = check.new_receipt("first-launch", PINS)
+                step = Mock(side_effect=step_error, return_value="writing-store-recorded")
+                with patch.dict(sys.modules, {"installed_applicant_window": module}), \
+                        patch.dict(check.os.environ, {"XDG_CONFIG_HOME": str(Path(temporary) / "config"),
+                                                      "XDG_DATA_HOME": str(Path(temporary) / "data")}), \
+                        patch.multiple(check, account_preflight=Mock(return_value=Path(temporary)),
+                                       install_package=Mock(return_value=Path(temporary) / "kareero"),
+                                       absent_enrollment=Mock(), private_object=Mock(), enrollment_step=step), \
+                        self.assertRaises(check.CheckFailure) as failure:
+                    check.prove_route(SimpleNamespace(route="first-launch"), PINS, receipt)
+                self.assertEqual(failure.exception.reason, reason or "window-close-timeout")
+                record = receipt["confirmation"]
+                self.assertEqual(None if record is None else record["sentence"], sentence)
+
+    def test_a_window_which_becomes_unreadable_keeps_what_was_seen_before(self):
+        app = Mock(confirm_pressed=check.time.time() - 20, sentences_seen={})
+        app.sentences_seen["still-confirming"] = app.confirm_pressed + 5
+        app.confirmation_shown.return_value = ("page-not-readable", False)
+        with tempfile.TemporaryDirectory() as temporary:
+            record = check.confirmation_record(app, Path(temporary) / "config", Path(temporary))
+        self.assertEqual((record["sentence"], record["shownMs"], record["firstSeenMs"]),
+                         ("page-not-readable", None, {"still-confirming": 5_000}))
+
+    def test_a_confirmation_record_holds_only_listed_names_and_times(self):
+        receipt = result("first-launch")
+        record = {"sentence": "confirmed-writing-ready", "inView": True, "step": "writing-store-recorded",
+                  "shownMs": None, "firstSeenMs": {"still-confirming": 40}, "seenMs": 900, "writtenMs": None}
+        receipt["confirmation"] = record
+        self.assertEqual(check.valid_receipt(receipt, "first-launch", PINS, 0), receipt)
+        for key, value in (("sentence", "Synthetic text"), ("step", "/synthetic/path"), ("inView", "yes"),
+                           ("shownMs", -1), ("shownMs", "900"),
+                           ("firstSeenMs", None), ("firstSeenMs", {"Synthetic text": 1}),
+                           ("firstSeenMs", {"still-confirming": -1}),
+                           ("seenMs", -1), ("seenMs", True), ("writtenMs", "900"), ("extra", 1)):
+            with self.subTest(key=key, value=value):
+                changed = {**receipt, "confirmation": {**record, key: value}}
+                self.assertIsNone(check.valid_receipt(changed, "first-launch", PINS, 0))
+
     def test_complete_routes_require_every_positive_observation(self):
         for route in check.ROUTES:
             receipt = result(route)
@@ -205,6 +306,54 @@ class NativeRecordTests(unittest.TestCase):
             self.assertEqual(folder.stat().st_mode & 0o7777, 0o775)
             with self.assertRaises(check.CheckFailure):
                 check.private_object(folder, True)
+
+    def test_each_sentence_after_a_confirmation_has_its_own_name(self):
+        def node(text, top=20):
+            return {"name": text, "text": "", "role": "paragraph", "states": {"VISIBLE", "SHOWING"},
+                    "rect": (15, top, 400, 30)}
+
+        viewport = (0, 0, 960, 700)
+        for name, sentence in check.CONFIRMATION_SENTENCES:
+            with self.subTest(name=name):
+                self.assertEqual(check.confirmation_sentence([node(sentence)], viewport), (name, True))
+                self.assertEqual(check.confirmation_sentence([node(sentence, top=900)], viewport), (name, False))
+        self.assertEqual(check.confirmation_sentence([node("Unrelated")], viewport), ("none-of-these", False))
+        self.assertEqual(check.confirmation_sentence([], viewport), ("page-not-readable", False))
+        page = (Path(__file__).parents[2] / "src" / "career-profile.ts").read_text(encoding="utf-8")
+        for name, sentence in check.CONFIRMATION_SENTENCES:
+            with self.subTest(written_by_the_page=name):
+                rest = sentence.removeprefix(check.CONFIRMED).strip()
+                self.assertIn(rest or check.CONFIRMED, page)
+
+    def test_the_step_is_the_furthest_record_of_the_saving(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config, workspace = Path(temporary) / "config", Path(temporary) / "data"
+            control = config / "applicant-enrollment"
+            registry = workspace / "applicant-registry-synthetic"
+            self.assertEqual(check.enrollment_step(config), "nothing-written")
+            self.assertIsNone(check.last_write_ms(config, workspace, 0.0))
+            control.mkdir(parents=True)
+            registry.mkdir(parents=True)
+            self.assertEqual(check.enrollment_step(config), "preparation-started")
+            for name, data, step in (
+                ("original.json", b"synthetic", "enrollment-started"),
+                ("applicant-settlement", b"synthetic", "enrollment-started"),
+                ("applicant-settlement", b"kareero-settlement-complete-v1\n", "enrollment-recorded"),
+                ("writing-preferences.owner.json", b"reserved\n", "writing-store-started"),
+                ("writing-preferences.owner.json", b"reserved\ncomplete\n", "writing-store-recorded"),
+            ):
+                (control / name).write_bytes(data)
+                self.assertEqual(check.enrollment_step(config), step)
+            later = registry / "record"
+            later.write_bytes(b"synthetic")
+            pressed = later.stat().st_mtime + 1000
+            self.assertIsNone(check.last_write_ms(config, workspace, pressed))
+            check.os.utime(later, (pressed + 2, pressed + 2))
+            self.assertEqual(check.last_write_ms(config, workspace, pressed), 2000)
+            gone = control / "gone-while-read"
+            listed = check.Path.rglob
+            with patch.object(check.Path, "rglob", lambda root, pattern: [gone, *listed(root, pattern)]):
+                self.assertEqual(check.last_write_ms(config, workspace, pressed), 2000)
 
     def test_only_on_screen_review_values_and_exact_native_confirmation_time_qualify(self):
         def node(text, rect, role="paragraph"):

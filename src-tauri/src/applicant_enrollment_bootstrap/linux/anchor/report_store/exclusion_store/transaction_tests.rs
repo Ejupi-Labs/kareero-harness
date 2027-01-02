@@ -1,11 +1,18 @@
 use super::{transaction::*, *};
+use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::{self, Between};
 use crate::{
     applicant_enrollment_review::local_letter_test_owner,
     employer_exclusion::native_decisions::{
-        DecisionScopeChoice, ReceiptOutcome, VerifiedEmployerEvidence, prepared,
+        DecisionScopeChoice, FrozenRequest, ReceiptOutcome, VerifiedEmployerEvidence, prepared,
     },
 };
-use std::{cell::RefCell, os::unix::fs::MetadataExt};
+use std::{
+    cell::{Cell, RefCell},
+    io::Write,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::Path,
+    rc::Rc,
+};
 use time::OffsetDateTime;
 
 fn entry(goal: Uuid) -> Entry {
@@ -35,50 +42,61 @@ fn original_files(pair: &Pair<'_>) -> Result<[(u64, u64, u64); 2], Unconfirmed> 
     ])
 }
 
+/// Freeze a reviewed exclusion of the synthetic employer, without saving it.
+fn frozen_exclusion(
+    (config, root): (&Path, &Path),
+    selected: Entry,
+    (company, association): (Uuid, Uuid),
+    observed_at: OffsetDateTime,
+    cue: &str,
+) -> (FrozenRequest, prepared::ReviewCoverage) {
+    let observation = Uuid::new_v4();
+    with_protected_writing(config, root, WritingAccess::Read, |owner| {
+        assert!(
+            read_page(owner, selected, &|| true, ShelfPosition::first())?
+                .decisions
+                .ok_or(Unconfirmed)?
+                .rows
+                .is_empty()
+        );
+        let evidence = |account: &crate::employer_exclusion::native_decisions::Account| {
+            Some(VerifiedEmployerEvidence {
+                account: *account,
+                company,
+                association,
+                observation,
+                observed_at,
+                cue: cue.into(),
+            })
+        };
+        let policy = opening_coverage(owner, selected, &|| true, evidence)?;
+        assert!(policy.allows(DecisionScopeChoice::ThisGoal));
+        assert!(policy.allows(DecisionScopeChoice::AllGoals));
+        let frozen = with_account(owner, selected, &|| true, |authority| {
+            prepared::freeze_exclusion(authority, evidence, DecisionScopeChoice::ThisGoal)
+                .map_err(|_| Unconfirmed)
+        })?;
+        Ok((frozen, policy))
+    })
+    .unwrap()
+}
+
 #[test]
+#[ignore = "needs an isolated account"]
 fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision() {
-    let Some(fixture) = local_letter_test_owner::enrolled_for_employer_decisions() else {
-        return;
-    };
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
     let goal = Uuid::new_v4();
     let first = entry(goal);
     let company = Uuid::new_v4();
     let association = Uuid::new_v4();
     let prepare = |selected: Entry, observed_at: OffsetDateTime, cue: &str| {
-        let observation = Uuid::new_v4();
-        with_protected_writing(
-            &fixture.config,
-            &fixture.root,
-            WritingAccess::Read,
-            |owner| {
-                assert!(
-                    read_page(owner, selected, &|| true, ShelfPosition::first())?
-                        .decisions
-                        .ok_or(Unconfirmed)?
-                        .rows
-                        .is_empty()
-                );
-                let evidence = |account: &crate::employer_exclusion::native_decisions::Account| {
-                    Some(VerifiedEmployerEvidence {
-                        account: *account,
-                        company,
-                        association,
-                        observation,
-                        observed_at,
-                        cue: cue.into(),
-                    })
-                };
-                let policy = opening_coverage(owner, selected, &|| true, evidence)?;
-                assert!(policy.allows(DecisionScopeChoice::ThisGoal));
-                assert!(policy.allows(DecisionScopeChoice::AllGoals));
-                let frozen = with_account(owner, selected, &|| true, |authority| {
-                    prepared::freeze_exclusion(authority, evidence, DecisionScopeChoice::ThisGoal)
-                        .map_err(|_| Unconfirmed)
-                })?;
-                Ok((frozen, policy))
-            },
+        frozen_exclusion(
+            (&fixture.config, &fixture.root),
+            selected,
+            (company, association),
+            observed_at,
+            cue,
         )
-        .unwrap()
     };
     let requests = fixture
         .config
@@ -494,5 +512,254 @@ fn deliberate_employer_transaction_reopens_the_original_and_closes_only_its_deci
 
     println!(
         "KAREERO_EMPLOYER_STORE_CHECK deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
+    );
+}
+
+/// The store already holds one decision. Its first write would not do: there
+/// the visit itself contains the review, which hides a missing fact.
+#[test]
+#[ignore = "needs an isolated account"]
+fn each_fact_of_a_decision_write_refuses_in_its_own_answer() {
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
+    let goal = Uuid::new_v4();
+    let first = entry(goal);
+    let account = (fixture.config.as_path(), fixture.root.as_path());
+    let publisher = (Uuid::new_v4(), Uuid::new_v4());
+    let cue = "Synthetic Rail Cooperative, Utrecht";
+    let (retained, policy) = frozen_exclusion(account, first, publisher, time(), cue);
+    let (never_staged, _) = frozen_exclusion(account, entry(goal), publisher, time(), cue);
+    let recorded = with_protected_writing(account.0, account.1, WritingAccess::Write, |owner| {
+        submit(
+            owner,
+            first,
+            &|| true,
+            DeliberateDecision {
+                request: &retained,
+                policy: ReviewedAction::Exclusion(&policy),
+                employer: employer(),
+                review: &|bytes| bytes == retained.as_bytes(),
+                retain: &|_| true,
+            },
+            time,
+        )
+    })
+    .unwrap();
+    assert!(matches!(recorded, CheckOutcome::Recorded { .. }));
+    let requests = fixture
+        .config
+        .join("applicant-enrollment/employer-exclusions.requests");
+    let original = std::fs::read(&requests).unwrap();
+
+    // Ask one guard about `bytes`. The visit which holds it can fail to close
+    // after a change, so only what the guard answered counts.
+    type Ask<'a> = &'a dyn Fn(&dyn Fn() -> bool);
+    let ask = |bytes: &[u8], reviewed: &Cell<bool>, other_selection: bool, run: Ask<'_>| {
+        let ran = Cell::new(false);
+        let _ = with_protected_writing(account.0, account.1, WritingAccess::Write, |owner| {
+            with_writer_guard(
+                owner,
+                entry(goal),
+                bytes,
+                &|_| reviewed.get(),
+                |mut held| {
+                    if other_selection {
+                        held.selection = Uuid::new_v4();
+                    }
+                    held
+                },
+                |guard| {
+                    run(guard);
+                    ran.set(true);
+                },
+            )
+        });
+        assert!(ran.get(), "the guard was never asked");
+    };
+    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+        // One more byte in the undisputed request file.
+        ask(retained.as_bytes(), &Cell::new(true), false, &|guard| {
+            assert!(guard());
+            let changed = requests.clone();
+            let change = move || {
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(changed)
+                    .unwrap()
+                    .write_all(b" ")
+                    .unwrap();
+            };
+            assert!(
+                route_checks::refuses_a_change(between, change, guard),
+                "a changed request file was accepted {between:?}"
+            );
+        });
+        std::fs::write(&requests, &original).unwrap();
+        // The Review ends.
+        let reviewed = Rc::new(Cell::new(true));
+        ask(retained.as_bytes(), &reviewed, false, &|guard| {
+            assert!(guard());
+            let ends = Rc::clone(&reviewed);
+            assert!(
+                route_checks::refuses_a_change(between, move || ends.set(false), guard),
+                "an ended Review was accepted {between:?}"
+            );
+        });
+    }
+    let live = Cell::new(true);
+    ask(never_staged.as_bytes(), &live, false, &|guard| {
+        assert!(!guard(), "a request which was never retained was accepted");
+    });
+    ask(retained.as_bytes(), &live, true, &|guard| {
+        assert!(!guard(), "another selection of the applicant was accepted");
+    });
+    ask(retained.as_bytes(), &live, false, &|guard| {
+        assert!(guard());
+    });
+    assert_eq!(std::fs::read(&requests).unwrap(), original);
+    println!(
+        "\nKAREERO_EMPLOYER_STORE_CHECK each_fact_of_a_decision_write_refuses_in_its_own_answer"
+    );
+}
+
+const STOPPED_LEAF: &str = "KAREERO_STOPPED_DECISION_DATABASE";
+const STOPPED_CUT: &str = "KAREERO_STOPPED_DECISION_CUT";
+const STOPPED_SIGNAL: &str = "KAREERO_STOPPED_DECISION_SIGNAL";
+
+/// In the second process: begin a save which would drop every decision and wait
+/// at the asked cut to be killed.
+fn stop_a_decision_save_when_asked() {
+    let Some(database) = std::env::var_os(STOPPED_LEAF) else {
+        return;
+    };
+    let database = Path::new(&database);
+    let cut = std::env::var(STOPPED_CUT).unwrap();
+    let cut = ordinary_store::pause::Cut::BOTH
+        .into_iter()
+        .find(|found| found.name() == cut)
+        .unwrap();
+    ordinary_store::pause::arm(
+        database.file_name().unwrap().to_str().unwrap(),
+        cut,
+        Path::new(&std::env::var_os(STOPPED_SIGNAL).unwrap()),
+    );
+    let connection = rusqlite::Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=PERSIST; PRAGMA foreign_keys=OFF; BEGIN;
+             DROP TABLE employer_exclusion_events; COMMIT",
+        )
+        .unwrap();
+    panic!("the decision save was not held");
+}
+
+fn journal_is_active(database: &Path) -> bool {
+    let mut journal = database.as_os_str().to_owned();
+    journal.push("-journal");
+    let bytes = std::fs::read(journal).unwrap();
+    bytes.iter().take(28).any(|byte| *byte != 0)
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves;
+    stop_a_decision_save_when_asked();
+    let fixture = local_letter_test_owner::enrolled_for_employer_decisions();
+    let test = "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start";
+    let goal = Uuid::new_v4();
+    let first = entry(goal);
+    let account = (fixture.config.as_path(), fixture.root.as_path());
+    let (retained, policy) = frozen_exclusion(
+        account,
+        first,
+        (Uuid::new_v4(), Uuid::new_v4()),
+        time(),
+        "Synthetic Rail Cooperative, Utrecht",
+    );
+    with_protected_writing(account.0, account.1, WritingAccess::Write, |owner| {
+        submit(
+            owner,
+            first,
+            &|| true,
+            DeliberateDecision {
+                request: &retained,
+                policy: ReviewedAction::Exclusion(&policy),
+                employer: employer(),
+                review: &|bytes| bytes == retained.as_bytes(),
+                retain: &|_| true,
+            },
+            time,
+        )
+    })
+    .unwrap();
+    let decisions = || {
+        with_protected_writing(account.0, account.1, WritingAccess::Read, |owner| {
+            let page = read_page(owner, entry(goal), &|| true, ShelfPosition::first())?;
+            let rows = page.decisions.ok_or(Unconfirmed)?.rows;
+            Ok(rows
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.employer,
+                        row.decision.scope == DecisionScopeChoice::ThisGoal,
+                        row.decision.active,
+                        row.decision.cue,
+                        row.decision.excluded_at,
+                    )
+                })
+                .collect::<Vec<_>>())
+        })
+        .unwrap()
+    };
+    let earlier = decisions();
+    assert_eq!(earlier.len(), 1);
+    let database = with_protected_writing(account.0, account.1, WritingAccess::Read, |owner| {
+        with_existing(owner, &|| true, |pair, _| {
+            let pair = pair.ok_or(Unconfirmed)?;
+            let held = format!("/proc/self/fd/{}", pair.0.main.as_raw_fd());
+            Ok(std::fs::read_link(held)?)
+        })
+    })
+    .unwrap();
+    let saved = std::fs::read(&database).unwrap();
+
+    let selector = module_path!().split_once("::").unwrap().1;
+    for cut in ordinary_store::pause::Cut::BOTH {
+        let signal = std::env::temp_dir().join(format!("decision-save-{}", Uuid::new_v4()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{selector}::{test}"),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(STOPPED_LEAF, &database)
+            .env(STOPPED_CUT, cut.name())
+            .env(STOPPED_SIGNAL, &signal)
+            // The hosted check reads one test's report; the child's must not join it.
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let held = (0..3000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            signal.exists() || child.try_wait().unwrap().is_some()
+        }) && signal.exists();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(held, "the decision save was not held");
+        assert!(journal_is_active(&database));
+
+        let recovery = restore_stopped_saves(account.0, account.1);
+        assert!(recovery.exclusions.is_ok());
+        assert!(!journal_is_active(&database));
+        assert!(
+            std::fs::read(&database).unwrap() == saved,
+            "the decisions changed"
+        );
+        assert!(decisions() == earlier, "the decisions read differently");
+    }
+    println!(
+        "\nKAREERO_EMPLOYER_STORE_CHECK a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start"
     );
 }

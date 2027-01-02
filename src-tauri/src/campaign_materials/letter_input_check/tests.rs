@@ -310,12 +310,9 @@ mod ordinary {
     }
 
     #[test]
+    #[ignore = "needs an isolated account"]
     fn exact_command_returns_only_counts_or_refusal_under_an_original_applicant() {
-        let Some(applicant) =
-            crate::applicant_enrollment_review::local_letter_test_owner::initialized()
-        else {
-            return;
-        };
+        let applicant = crate::applicant_enrollment_review::local_letter_test_owner::initialized();
         let root = &applicant.root;
         let fact = record_fact(root, WORDS);
         let app = mock_builder()
