@@ -328,6 +328,10 @@ def verify(earlier, later, window):
             check(answer["outcome"] == "RECORDED_FOR_THIS_SEND" and answer["currentSlot"]["state"] == "MATCHING_CURRENT"
                   and answer["commitReceiptId"] == sent["commitReceiptId"], "The same listing receipt was not retained.")
         receiver()
+        def follows(selected):
+            # Only a manager which renews pairings is asked: the newer one.
+            check(digest(Path(paired["path"])) == digest(Path(selected["receiver"])),
+                  "The paired receiver is not the one of the selected release.")
         registration = snapshot(manifest)
         across_helper = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
         old_format = json.loads((root / "older/release.json").read_bytes())["format"]
@@ -347,6 +351,7 @@ def verify(earlier, later, window):
         verify_metadata("newer", next_)
         check(next_["previous"]["revision"] == old and status()["revision"] == new and snapshot(db) == baseline and
               registration == snapshot(manifest) and draft() == first, "Upgrade lost program, draft, or pairing identity.")
+        follows(next_)
         command(["desktop-file-validate", next_["menu"]], env)
         graphics = optional_window(env) if window else {"menuLaunch": "not requested"}
         receiver()
@@ -358,6 +363,7 @@ def verify(earlier, later, window):
             verify_helper("older")
             verify_metadata("older", older)
             check(older["revision"] == old and older["previous"]["revision"] == new, "Clean rollback lost the retained release.")
+            follows(older)
             command(["kareero-distribution", "rollback"], env, ok=False)
             # Use a fresh extraction of the verified newer archive as the recovery entry point.
             check(unpack(later, root / "recovery") == new, "Recovery archive revision changed.")
@@ -374,12 +380,14 @@ def verify(earlier, later, window):
             verify_metadata("newer", restored)
             check(restored["revision"] == status()["revision"] == new and snapshot(db) == baseline and
                   registration == snapshot(manifest), "Recovery lost the newer release or user data.")
+            follows(restored)
             receiver()
         elif old_format == new_format == 3:
             older = json.loads(command(["kareero-distribution", "rollback"], env))
             verify_metadata("older", older)
             check(older["revision"] == old and status()["revision"] == old and snapshot(db) == baseline,
                   "Format-3 rollback lost the earlier release.")
+            follows(older)
             restored = json.loads(command(["kareero-distribution", "rollback"], env))
             verify_metadata("newer", restored)
             check(restored["revision"] == new and status()["revision"] == new and snapshot(db) == baseline
@@ -396,6 +404,7 @@ def verify(earlier, later, window):
         verify_metadata("older", recovered)
         check(recovered["revision"] == status()["revision"] == old and snapshot(db) == baseline and draft() == first,
               "Rollback did not restore executable or data.")
+        follows(recovered)
         receiver()
         command(["kareero-distribution", "unpair", "--browser", "chrome"], env)
         check(not manifest.exists() and not Path(paired["path"]).exists() and snapshot(db) == baseline,
