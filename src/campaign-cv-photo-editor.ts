@@ -75,7 +75,7 @@ const stillKept = 'A photo you removed is still kept for this CV. Undo can bring
 function keptRemoval(value: CvPhotoState | null) {
   return value?.outcome === 'ready' && !value.photo && value.canUndo ? value.generation : null;
 }
-const madeEarlier = ' Any preview or file you already made with the earlier photo still contains it.';
+const madeEarlier = ' Any saved file you already made with the earlier photo still contains it.';
 /** What one saved change did. Undo is spoken of only while the page offers it. */
 function changeSaid(kind: CvPhotoChange['kind'], earlier: CvPhoto | null,
   value: Extract<CvPhotoState, { outcome: 'ready' }>) {

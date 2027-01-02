@@ -1030,3 +1030,23 @@ it('keeps an independent local order and wording while a retained Check is delay
   expect(latest).toHaveBeenCalledExactlyOnceWith(initial.binding);
   expect(f.other).not.toHaveBeenCalled();
 });
+
+it('says that nothing was saved when the file of a review was not kept, and reviews it anew', async () => {
+  let next = 912;
+  const f = fileSequence(draftFixture(), () => fixtureId(next++));
+  f.start(); await flushRestore();
+  f.call.mockResolvedValueOnce(f.review);
+  f.click('Review graphical CV'); await flushRestore();
+  f.call.mockResolvedValueOnce({ ...f.review, state: 'file_not_kept' });
+  f.click('Save this document'); await flushRestore();
+  expect(f.panel().textContent).toContain(
+    'Kareero no longer keeps the Word file of that review, so nothing was saved from it. Review this CV again.');
+  // The focused action stays until focus leaves it, and does nothing.
+  expect(f.action('Save this document')!.getAttribute('aria-disabled')).toBe('true');
+  expect(f.action('Check saved file')).toBeUndefined();
+  f.call.mockRejectedValueOnce('unavailable');
+  f.click('Review graphical CV'); await flushRestore();
+  const asked = f.call.mock.calls[2][1]?.input as { kind: string; requestId: string };
+  expect(asked.kind).toBe('review');
+  expect(asked.requestId).not.toBe(f.operation.operationId);
+});

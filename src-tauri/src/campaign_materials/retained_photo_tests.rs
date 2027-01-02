@@ -81,6 +81,9 @@ impl Editor<'_> {
     }
 }
 
+#[path = "unsaved_review_tests.rs"]
+mod unsaved_reviews;
+
 fn synthetic_asset() -> Asset {
     let dimensions = Dimensions {
         width: 128,

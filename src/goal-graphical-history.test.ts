@@ -762,3 +762,32 @@ it('keeps a saved personal letter readable between graphical CVs and a withheld 
   expect(host.textContent).toContain('Porgo cordiali saluti.');
   expect(host.textContent).toContain('No saved writing direction');
 });
+
+it('lists and describes a review whose file was not kept, and offers no Save', async () => {
+  const saved = graphical(713, 802);
+  const review = { ...saved, state: 'file_not_kept', document: null, origin: null } satisfies GraphicalReview;
+  const host = document.body.appendChild(document.createElement('main'));
+  const call = vi.fn<Invoke>(async (command, args) => {
+    const input = args?.input as { view?: string; kind?: string };
+    if (command === 'list_campaign_materials' && input.view === 'document_history') {
+      return { reviews: [{ state: 'graphical_cv', review: structuredClone(review) }], nextBefore: null };
+    }
+    if (command === 'campaign_graphical_cv_file' && input.kind === 'check') return structuredClone(review);
+    throw Error('There is no current editor authority');
+  });
+  const mounted = mountGoalMaterialHistory(host, goalId, vi.fn(), call);
+  cleanup.push(mounted.dispose);
+  await flush();
+  const row = host.querySelector<HTMLButtonElement>('.document-history > ul > li > button')!;
+  expect(row.parentElement!.textContent).toContain('Reviewed · File not kept');
+  row.focus(); row.click(); await flush();
+  const detail = host.querySelector<HTMLElement>('[data-graphical-review]')!;
+  expect(detail.textContent).toContain('This review was never saved, and Kareero no longer keeps its Word file.');
+  expect(detail.textContent).toContain('Printed labels.');
+  expect(detail.textContent).toContain('Wider right');
+  expect(detail.textContent).not.toContain('Save this document');
+  expect(detail.textContent).not.toContain('Read saved file');
+  const check = [...detail.querySelectorAll('button')].find(item => item.textContent === 'Check review')!;
+  check.focus(); check.click(); await flush();
+  expect(host.querySelector('[data-graphical-review]')!.textContent).toContain('File not kept');
+});

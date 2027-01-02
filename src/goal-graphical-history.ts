@@ -24,13 +24,14 @@ export function sameGraphicalVersion(earlier: GraphicalReview, next: GraphicalRe
     sameValue(earlier.photo, next.photo) && earlier.byteLength === next.byteLength && earlier.contentDigest === next.contentDigest &&
     sameValue(earlier.paragraphs, next.paragraphs) && sameValue(earlier.contactDetails, next.contactDetails) &&
     (earlier.state !== 'saved' || next.state === 'saved' && sameValue(earlier.document, next.document)) &&
-    (earlier.state !== 'save_pending' || next.state !== 'reviewed');
+    (earlier.state !== 'save_pending' || next.state === 'save_pending' || next.state === 'saved') &&
+    (earlier.state !== 'file_not_kept' || next.state === 'file_not_kept');
 }
 
 function stateText(review: GraphicalReview) {
   if (review.state === 'saved') return 'Saved locally';
   if (review.state === 'save_pending') return 'Save not confirmed';
-  return 'Reviewed · File not saved';
+  return review.state === 'file_not_kept' ? 'Reviewed · File not kept' : 'Reviewed · File not saved';
 }
 
 export function graphicalRowKey(item: GraphicalItem) {
@@ -86,16 +87,18 @@ export function graphicalHistoryDetail(doc: Document, review: GraphicalReview) {
     panel.append(text('p', file.filename + ' · ' + file.byteLength.toLocaleString() + ' bytes'),
       text('p', 'File version ' + file.fileVersionId));
   } else {
+    const again = 'Return to the editor to review the current CV before saving a separate file.';
     panel.append(text('p', review.state === 'save_pending'
       ? 'Check the original save. This does not create another file.'
-      : 'Return to the editor to review the current CV before saving a separate file.'));
+      : review.state === 'file_not_kept'
+        ? 'This review was never saved, and Kareero no longer keeps its Word file. ' + again : again));
   }
   const proof = doc.createElement('details');
   proof.append(text('summary', 'Review and file details'), text('p', 'Review ID ' + review.operation.operationId),
     text('p', 'Saved source ' + review.composition.revision.operationId),
     text('p', 'DOCX · ' + review.byteLength.toLocaleString() + ' bytes · SHA-256'),
     text('code', review.contentDigest));
-  const check = text('button', review.state === 'reviewed' ? 'Check review' : 'Check saved file');
+  const check = text('button', review.state === 'reviewed' || review.state === 'file_not_kept' ? 'Check review' : 'Check saved file');
   const edit = text('button', 'Return to editor');
   const actions = doc.createElement('div');
   actions.className = 'actions';

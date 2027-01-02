@@ -460,6 +460,7 @@ fn change(
                 allow_undo,
             };
             let next = previous.commit(db, owner, input, accepted)?;
+            graphical_file::unsaved::remove_earlier(db, input, None)?;
             let answer = state(db, input, current, &next)?;
             if answer["outcome"] != "ready" {
                 return Err(Error::StoreUnavailable);
@@ -517,8 +518,20 @@ fn save_until_done(
     result
 }
 
-/// Delete what is kept for a removal. Without this, Undo keeps working and the
-/// next visit says again what is kept.
+/// Fill what a refused change or review left, until that once succeeds.
+pub(super) fn fill_after_refusal(reviews: &Reviews, root: &Path, refused_now: bool) {
+    let refused = &reviews.photo_editor.refused;
+    if refused_now {
+        refused.store(true, Ordering::Release);
+    }
+    if refused.load(Ordering::Acquire) && fill_unused_pages(reviews, root).is_ok() {
+        refused.store(false, Ordering::Release);
+    }
+}
+
+/// Delete what is kept for a removal, and the files of reviews which were never
+/// saved and hold a photo. Without this, Undo keeps working and the next visit
+/// says again what is kept.
 fn finish_removal(
     reviews: &Reviews,
     root: &Path,
@@ -544,8 +557,12 @@ fn finish_removal(
             let returned = desk.editor.as_ref().is_some_and(|e| {
                 e.id != request.editor_id && e.input.draft_id() == input.draft_id()
             });
-            if returned || !in_one_save(root, |db| journal::delete_removed(db, input, generation))?
-            {
+            let one_more = |db: &Connection| {
+                Ok(journal::delete_removed(db, input, generation)?
+                    || journal::load(db, input)?.is_removal(generation)
+                        && graphical_file::unsaved::remove_one_with_photo(db, input)?)
+            };
+            if returned || !in_one_save(root, one_more)? {
                 return Ok(());
             }
         }
@@ -581,8 +598,34 @@ pub(crate) fn clear_leftovers(reviews: &Reviews, root: &Path) {
             std::thread::sleep(BETWEEN_SAVES);
         }
     }
+    remove_unsaved_files(reviews, root);
     // A full disk or a busy store refuses no start: a later one tries again.
     let _ = fill_unused_pages(reviews, root);
+}
+
+/// Empty the Word files of reviews which were never saved, one in each save.
+fn remove_unsaved_files(reviews: &Reviews, root: &Path) {
+    let found = read_with_store(root, |db, _| graphical_file::unsaved::files(db, None));
+    for file in found.ok().flatten().unwrap_or_default() {
+        let removed = {
+            let Ok(desk) = reviews.photo_editor.desk.lock() else {
+                return;
+            };
+            let open = desk
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.input.draft_id() == file.draft);
+            !open
+                && !reviews.graphical_presented.shows(file.operation)
+                && in_one_save(root, |db| {
+                    graphical_file::unsaved::remove(db, file.operation)
+                })
+                .unwrap_or(false)
+        };
+        if removed {
+            std::thread::sleep(BETWEEN_SAVES);
+        }
+    }
 }
 
 pub(crate) fn handle(
@@ -646,13 +689,7 @@ pub(crate) fn handle(
             let result = change(root, editor, generation, request_id, edit);
             // The filling needs no editor, and holds the store by itself.
             drop(desk);
-            let refused = &reviews.photo_editor.refused;
-            if result.is_err() {
-                refused.store(true, Ordering::Release);
-            }
-            if refused.load(Ordering::Acquire) && fill_unused_pages(reviews, root).is_ok() {
-                refused.store(false, Ordering::Release);
-            }
+            fill_after_refusal(reviews, root, result.is_err());
             result
         }
         action => {

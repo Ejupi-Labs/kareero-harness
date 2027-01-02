@@ -12,7 +12,8 @@ type FrozenReview = Pick<CvLayoutPreview, 'paragraphs' | 'contactDetails' | 'byt
   operation: MaterialOperation; composition: Composition; photo: PhotoDecision;
 };
 export type GraphicalReview = FrozenReview & (
-  { state: 'reviewed' | 'save_pending'; document: null; origin: null } |
+  // `file_not_kept` is a review which was never saved and no longer has its Word file.
+  { state: 'reviewed' | 'save_pending' | 'file_not_kept'; document: null; origin: null } |
   { state: 'saved'; document: SavedDocument; origin: FileOrigin });
 export type SavedGraphicalReview = Extract<GraphicalReview, { state: 'saved' }>;
 export type SavedFileContents = { paragraphs: string[]; previewPng: string | null };
@@ -95,7 +96,7 @@ export function validGraphicalReview(value: unknown, goalId: string): value is G
         !operation(value.operation) || !validComposition(value.composition, goalId) || !validPhotoDecision(value.photo) ||
         [value.composition.root.operationId, value.composition.revision.operationId].includes(value.operation.operationId) ||
         !validLedger(value.paragraphs, value.composition) || !length(value.byteLength) || !digest(value.contentDigest)) return false;
-    if (value.state === 'reviewed' || value.state === 'save_pending') return value.document === null && value.origin === null;
+    if (value.state === 'reviewed' || value.state === 'save_pending' || value.state === 'file_not_kept') return value.document === null && value.origin === null;
     return value.state === 'saved' && validDocument(value.document, { byteLength: value.byteLength, contentDigest: value.contentDigest }) &&
       fields(value.origin, ['kind', 'review']) && value.origin.kind === 'generated' && matches(value.origin.review, value.operation);
   } catch { return false; }

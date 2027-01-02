@@ -150,6 +150,13 @@ export function mountGraphicalFileDecision(host: HTMLElement, options: Options) 
     } else if (claimObserved) {
       available('check-file');
       notice.textContent = `Save not yet confirmed. Check this file or return to ${historyPlace}.`;
+    } else if (value.state === 'file_not_kept') {
+      // Without its file this review can never be saved: the next one is new.
+      requestId = undefined;
+      digest = null;
+      receipt.replaceChildren();
+      available('review');
+      notice.textContent = 'Kareero no longer keeps the Word file of that review, so nothing was saved from it. Review this CV again.';
     } else if (from === 'review') {
       presented = structuredClone(value);
       available('save');

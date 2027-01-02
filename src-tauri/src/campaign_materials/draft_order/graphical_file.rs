@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 mod archive;
 use archive::{read_saved_archive, verify_archive};
+pub(super) mod unsaved;
 
 const RECORD_LIMIT: usize = 256 * 1024;
 const CLAIM_LIMIT: usize = 4096;
@@ -233,6 +234,7 @@ struct Claim {
 struct Record {
     frozen: Frozen,
     operation: Operation,
+    /// Empty once a review which was never saved no longer keeps its file.
     bytes: Vec<u8>,
     claim: Option<Claim>,
     receipt: Option<StoredDocument>,
@@ -242,6 +244,7 @@ struct Record {
 #[serde(rename_all = "snake_case")]
 enum State {
     Reviewed,
+    FileNotKept,
     SavePending,
     Saved,
 }
@@ -361,6 +364,15 @@ impl Presentations {
         Ok(())
     }
 
+    /// Whether this page still shows the review for saving.
+    pub(super) fn shows(&self, operation: Uuid) -> bool {
+        self.0.lock().map_or(true, |live| {
+            live.entries
+                .iter()
+                .any(|entry| entry.2.operation_id == operation)
+        })
+    }
+
     fn claim_guard(
         &self,
         page: Page,
@@ -398,7 +410,7 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
             "SELECT CASE WHEN length(goal)=36 THEN goal END,
            CASE WHEN length(review_digest)=64 THEN review_digest END,
            CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END,
-           CASE WHEN length(docx) BETWEEN 1 AND ?3 THEN docx END,
+           CASE WHEN length(docx)<=?3 THEN docx END,
            CASE WHEN claim IS NULL OR length(CAST(claim AS BLOB))<=?4 THEN claim ELSE '' END,
            CASE WHEN receipt IS NULL OR length(CAST(receipt AS BLOB))<=?4 THEN receipt ELSE '' END
          FROM graphical_cv_reviews WHERE operation=?1",
@@ -443,10 +455,13 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
         || !valid_id(frozen.token)
         || frozen.composition.goal_id()?.to_string() != goal
         || frozen.filename != FILENAME
-        || frozen.byte_length as usize != bytes.len()
         || !valid_digest(&digest)
         || operation.review_digest != digest
-        || format!("{:x}", Sha256::digest(&bytes)) != frozen.content_digest
+        || !bytes.is_empty()
+            && (frozen.byte_length as usize != bytes.len()
+                || format!("{:x}", Sha256::digest(&bytes)) != frozen.content_digest)
+        // Only a review which was never saved can be without its file.
+        || bytes.is_empty() && (claim.is_some() || receipt.is_some())
     {
         return Err(Error::StoreUnavailable);
     }
@@ -455,7 +470,9 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
     if draft != frozen.draft || parent != frozen.parent || draft.request.facts.is_empty() {
         return Err(Error::StoreUnavailable);
     }
-    verify_archive(&frozen, &bytes)?;
+    if !bytes.is_empty() {
+        verify_archive(&frozen, &bytes)?;
+    }
     let claim: Option<Claim> = claim.map(|raw| decode(&raw, CLAIM_LIMIT)).transpose()?;
     let receipt: Option<StoredDocument> =
         receipt.map(|raw| decode(&raw, CLAIM_LIMIT)).transpose()?;
@@ -493,6 +510,10 @@ fn read_record(db: &Connection, id: Uuid) -> Result<Option<Record>, Error> {
 }
 
 impl Record {
+    fn has_file(&self) -> bool {
+        !self.bytes.is_empty()
+    }
+
     fn require_scope(&self, goal: Uuid, digest: Option<&str>) -> Result<(), Error> {
         if self.frozen.composition.goal_id()? != goal {
             return Err(Error::ReviewUnavailable);
@@ -517,6 +538,8 @@ impl Record {
         let before = docs.identity().map_err(|_| Error::StoreUnavailable)?;
         let mut saved = None;
         let state = match &self.claim {
+            // Without its bytes there is nothing to look for among the saved files.
+            None if !self.has_file() => State::FileNotKept,
             None => {
                 if before.is_some()
                     && !matches!(
@@ -840,14 +863,13 @@ fn review(
                 }
                 if let Some(record) = existing {
                     if record.frozen.picture != picture
-                        || !record.frozen.describes(&record.bytes, &current)
+                        || record.has_file() && !record.frozen.describes(&record.bytes, &current)
                     {
                         return Err(Error::StoreUnavailable);
                     }
-                    return Ok((
-                        (record.operation, materials, record.claim.is_none()),
-                        Some(expiry),
-                    ));
+                    // A review without its file is presented to nobody.
+                    let presentable = record.claim.is_none() && record.has_file();
+                    return Ok(((record.operation, materials, presentable), Some(expiry)));
                 }
                 let frozen = Frozen {
                     version: photo.version(),
@@ -878,6 +900,7 @@ fn review(
                 db.execute("INSERT INTO graphical_cv_reviews(operation,goal,review_digest,record,docx,claim,receipt) VALUES(?,?,?,?,?,NULL,NULL)",
                 params![request_id.to_string(),goal.to_string(),candidate.operation.review_digest,encode(&candidate.frozen, RECORD_LIMIT)?,candidate.bytes])
                 .map_err(|_| Error::StoreUnavailable)?;
+                unsaved::remove_earlier(db, &composition, Some(request_id))?;
                 Ok(((candidate.operation, materials, true), Some(expiry)))
             })
         },
@@ -932,7 +955,8 @@ fn save_on_page_with_hook(
         Ok(record)
     })?
     .ok_or(Error::ReviewUnavailable)?;
-    if record.claim.is_some() {
+    // A review without its file claims nothing, and its answer says so.
+    if record.claim.is_some() || !record.has_file() {
         return check(
             root,
             goal,
@@ -950,7 +974,7 @@ fn save_on_page_with_hook(
                 let record =
                     read_record(db, operation.operation_id)?.ok_or(Error::ReviewUnavailable)?;
                 record.require_scope(goal, Some(&operation.review_digest))?;
-                if record.claim.is_some() {
+                if record.claim.is_some() || !record.has_file() {
                     return Ok((false, None));
                 }
                 drop(
@@ -1145,19 +1169,25 @@ pub(crate) fn handle_on_page(
             photo,
             content_digest,
             byte_length,
-        } => review(
-            reviews,
-            page.ok_or(Error::ReviewUnavailable)?,
-            root,
-            request_id,
-            *composition,
-            photo,
-            PreviewArchive {
-                content_digest,
-                byte_length,
-            },
-        )
-        .map(|review| Some(Response::Review(Box::new(review)))),
+        } => {
+            let result = review(
+                reviews,
+                page.ok_or(Error::ReviewUnavailable)?,
+                root,
+                request_id,
+                *composition,
+                photo,
+                PreviewArchive {
+                    content_digest,
+                    byte_length,
+                },
+            );
+            // A refused save can leave parts of the file in unused pages.
+            if result.is_err() {
+                retained_photo::fill_after_refusal(reviews, root, true);
+            }
+            result.map(|review| Some(Response::Review(Box::new(review))))
+        }
         Request::Save { goal_id, operation } => save_on_page_with_hook(
             reviews,
             page.ok_or(Error::ReviewUnavailable)?,

@@ -169,7 +169,7 @@ it('blocks review during an unknown mutation while Check uses the exact original
   expect(f.frame()).toBe('0 0 480 240');
 });
 
-const stillContained = ' Any preview or file you already made with the earlier photo still contains it.';
+const stillContained = ' Any saved file you already made with the earlier photo still contains it.';
 const replacedWords = 'Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. ' +
   'Any other photo change deletes it.' + stillContained;
 const removedWords = 'Photo removed from this CV. Undo can bring it back while you compare layouts. ' +
@@ -177,7 +177,7 @@ const removedWords = 'Photo removed from this CV. Undo can bring it back while y
 const keptWords = 'A photo you removed is still kept for this CV. Undo can bring it back. ' +
   'When you leave this page, Kareero deletes this copy.';
 
-it('names Undo and the earlier previews after a replacement or a removal, and after neither otherwise', async () => {
+it('names Undo and the earlier saved files after a replacement or a removal, and after neither otherwise', async () => {
   const other: CvPhoto = { ...photo, assetId: '5f0b3a52-9f0b-4a52-bb0f-61a0f6a9d2c4' };
   const f = editor(); await settle();
   const said = () => f.host.querySelector('[role=status]')!.textContent;
