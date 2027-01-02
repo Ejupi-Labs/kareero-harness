@@ -755,7 +755,7 @@ class AssessmentChecks(unittest.TestCase):
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240,
-                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 240,
+                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 360,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
                                 "private_note_set_up_completes_every_stop_of_a_first_save": 360,
                                 **dict.fromkeys(driver.REPORT_STOPPED_CASES, 540),

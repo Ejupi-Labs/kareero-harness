@@ -1310,9 +1310,12 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
-    elif arguments in (page_saves, shortage):
-        # Every refused save opens its own visit, so these cases run long.
+    elif arguments == page_saves:
+        # Every refused save opens its own visit, so this case and the next run long.
         limit = 240
+    elif arguments == shortage:
+        # Its time differs more than twofold between hosted computers.
+        limit = 360
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and

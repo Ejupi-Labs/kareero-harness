@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, Once, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -417,6 +417,58 @@ unsafe extern "C" fn sync(_file: *mut ffi::sqlite3_file, _flags: c_int) -> c_int
         return ffi::SQLITE_OK;
     }
     wait_to_be_killed()
+}
+
+/// The store file whose next sync fails, and whether it has failed.
+static REFUSING: OnceLock<String> = OnceLock::new();
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The next sync of the store `leaf` by a connection opened after this call
+/// fails once, as on a disk which cannot keep what was written. SQLite refuses
+/// the save after the pages were written, and rolls it back.
+pub fn refuse_the_next_sync(leaf: &str) {
+    assert!(
+        REFUSING.set(leaf.to_owned()).is_ok(),
+        "one refusal per process"
+    );
+    install(refusing_open, None);
+}
+
+unsafe extern "C" fn refusing_open(
+    _shim: *mut ffi::sqlite3_vfs,
+    name: *const c_char,
+    file: *mut ffi::sqlite3_file,
+    flags: c_int,
+    out_flags: *mut c_int,
+) -> c_int {
+    // SAFETY: as in `open` above.
+    unsafe {
+        let base = *BASE.get().unwrap() as *mut ffi::sqlite3_vfs;
+        let rc = (*base).xOpen.unwrap()(base, name, file, flags, out_flags);
+        if rc == ffi::SQLITE_OK
+            && !name.is_null()
+            && flags & ffi::SQLITE_OPEN_MAIN_DB != 0
+            && !(*file).pMethods.is_null()
+            && Path::new(CStr::from_ptr(name).to_string_lossy().as_ref())
+                .file_name()
+                .and_then(|found| found.to_str())
+                == REFUSING.get().map(String::as_str)
+        {
+            let mut methods = Box::new(*(*file).pMethods);
+            BASE_SYNC.get_or_init(|| methods.xSync.unwrap());
+            methods.xSync = Some(refusing_sync);
+            (*file).pMethods = Box::leak(methods);
+        }
+        rc
+    }
+}
+
+unsafe extern "C" fn refusing_sync(file: *mut ffi::sqlite3_file, flags: c_int) -> c_int {
+    if !REFUSED.swap(true, Ordering::SeqCst) {
+        return ffi::SQLITE_IOERR_FSYNC;
+    }
+    // SAFETY: the file is the one the saved method was taken from.
+    unsafe { BASE_SYNC.get().unwrap()(file, flags) }
 }
 
 /// A disk which keeps a removed journal until a later journal of the same name

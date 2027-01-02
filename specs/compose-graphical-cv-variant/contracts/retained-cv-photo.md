@@ -22,26 +22,70 @@ Use a separately recognized, versioned Materials schema extension for immutable 
 
 ## Delete a replaced or removed photo
 
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
+A confirmed photo is kept in the Materials store as raw pixels, up to 50 MB each. Saved, exported and sent files, previews and system backups are separate copies, and deleting the kept pixels changes none of them. Removing a save journal does not erase the disk.
 
-Today every confirmed photo stays in the Materials store as raw pixels, up to 50 MB each, for as long as the store exists. Saved, exported and sent files, previews and system backups are separate copies.
+Kept pixels leave the store at three moments: with each photo change, when the person leaves the page which compares the two CV layouts after a removal, and after the window opens for what earlier versions left.
 
-- **With each photo change**, in the same save and before the new edit is added, delete this CV's photo rows which are neither the new choice nor the new Undo photo. Compare by photo identity, because a new crop uses the same picture. Every writer of the store overwrites deleted data (`secure_delete`). The records of edits stay, so their chain still verifies.
-- **A replaced picture** stays for Undo until the next photo change, also after leaving.
-- **A removed picture** stays while the person compares layouts and goes when they leave that page. Changing appearance, widths or placement and **Preview layout** are not leaving. The layout page sends one `finish` request with the generation of the removal, only when it is closed, and only for a removal whose sentence it has shown. The native side deletes only if the latest edit is still that removal, and needs no open editor. If the request never arrives, or the disk is full, the picture stays, Undo works and the next visit shows the sentence again.
-- **Earlier leftovers** are deleted after the window opens, one photo for each save: rows which are neither the current nor the Undo photo of the latest edit. An Undo photo is never deleted here, because an earlier version offered it without an end. A CV whose editor is open, whose edit changed or whose record cannot be read is skipped.
-- Another process waits at most 500 ms for this store. One cleaning step may hold it for at most 300 ms with the largest photo. If it takes longer, overwrite the pixels in parts of 4 MB, one save each, and then delete the row. A partly overwritten unused picture is never read.
+### With each photo change
+
+- In the same save and before the new edit is added, delete the picture which this change replaces: one which the earlier choice or its Undo could show and the new choice and its Undo cannot. Compare by photo identity, because a new crop uses the same picture. The photos of another CV are not touched. The save and the deletion happen together: a stop leaves either the earlier choice with its Undo or the new choice with its Undo.
+- Older pictures which earlier versions left are not deleted by a change. They stay for the clean-up after the window opens, one for each save, so a change never holds the store for all of them.
+- A change which deletes a picture keeps a copy of it in the save journal while it saves, so it needs free disk space for that copy, up to 50 MB for each deleted picture, beside the room for a new one. Without that room the change is refused and the earlier choice stays; it works again once there is room. The page does not name the disk as the reason.
+- Every writer of the Materials store overwrites deleted data (`secure_delete`). The records of edits stay, so their chain still verifies.
+- A replaced picture stays for Undo until the next photo change, also after leaving. That next change is a new choice, new framing, **Remove photo** or **Undo photo change**. Undo goes back to the earlier picture and deletes the one it leaves, because there is no step forward.
+- A removed picture stays for Undo until the next photo change. Choosing another photo deletes it. This also holds for a removal made with an earlier version.
+- A row which was no longer readable leaves with **Replace photo** or **Continue without photo**.
+
+An earlier Kareero shows the current photo of a store cleaned this way, and offers the same Undo.
 
 | When | Words |
 | --- | --- |
 | After Remove | "Photo removed from this CV. Undo can bring it back while you compare layouts. When you leave this page, Kareero deletes the copy kept for this CV." |
 | On a later visit, if the removed photo is still kept | "A photo you removed is still kept for this CV. Undo can bring it back. When you leave this page, Kareero deletes this copy." |
-| After one picture replaces another | "Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. Your next photo change deletes it." |
+| After one picture replaces another | "Photo confirmed for this CV. Kareero keeps the earlier photo so you can undo. Any other photo change deletes it." |
+| After Undo which left a picture for another one, or for none | "Previous photo choice restored. Kareero deleted the copy it kept of the photo chosen before Undo." |
 | Added after Remove and after a replacement | "Any preview or file you already made with the earlier photo still contains it." |
 
-A first picture and a new crop keep "Photo confirmed for this CV.", and Undo keeps "Previous photo choice restored." No text says that a photo is gone or erased. A change which removes pictures from unsaved previews changes "preview or file" to "saved file".
+The words about Undo are said only while the page offers Undo. A removal or a replacement without it says "Photo removed from this CV." or "Photo confirmed for this CV." and the added sentence. A first picture and a new crop keep "Photo confirmed for this CV.", and Undo which left no picture behind keeps "Previous photo choice restored." No text says that a photo is gone or erased. A change which removes pictures from unsaved previews changes "preview or file" to "saved file".
 
-Verify that after photos A, B and C only B and C remain, Undo shows B, a new crop of the same picture keeps it and another CV's photo is untouched. A search of the closed store finds no distinctive part of A's pixels, and a Word file saved with A opens byte for byte. A kill at either cut leaves the old photo with its Undo or the new one with its Undo. Remove, change the widths, preview, Undo: the photo is back. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. A save from another process during the clean-up succeeds. Record the time with the largest photo. An earlier Kareero shows the current photo of a cleaned store, and offers no Undo for a finished removal.
+Verify that after photos A, B and C only B and C remain, Undo shows B, a new crop of the same picture keeps it and another CV's photo is untouched. A search of the closed store finds no distinctive part of A's pixels, a change leaves the older pictures of an earlier version for the clean-up, and a Word file saved with A opens byte for byte. A process killed at either cut of the save leaves the old photo with its Undo or the new one with its Undo. Record the time with the largest photo: another process waits at most 500 ms for this store.
+
+Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: a replacement with the largest photo, which deletes one picture and adds one, took about 0.45 s, against 0.1 s for adding one without deleting; a removal which deletes one picture took about 0.3 s. The time of the whole save in an installed build, on Windows and on macOS is not measured.
+
+### What a refused or stopped save leaves
+
+SQLite writes into a page which no table uses without first keeping a copy of it. A photo change which is refused, or whose process is stopped, can therefore leave pixels of a picture which was never saved in such pages, although no record names it. Deleting rows does not remove them.
+
+- Kareero fills these pages with zeros and removes what it added to do so. It does this after a refused change in the same run, again after each later change until it has succeeded, and after the window opens at each start, which is also the first start after a stopped one.
+- It reads the unused pages first and writes only when one of them holds something other than zeros, or a row of an earlier filling is left. A store of an earlier version can hold other deleted data in those pages, which is then filled in the same way.
+- The filling is saved apart from any photo change, in portions of at most 8 MB, each a row of zeros which no CV names, with 150 ms between two saves; the rows are then removed, one for each save. A stop leaves rows of zeros, which the next filling removes. A store which has no photo tables, for example because its first change was refused, is filled in one save through a table which the same save removes; that save holds the store as long as its unused pages need.
+- A full disk or a busy store only postpones this. No start and no page is refused for it.
+
+Reading the unused pages holds the store once for as long as they take to read. Neither that time nor a filling is measured.
+
+Verify: a process killed, and a save refused, right after an Undo leave no part of the chosen picture in the closed store, after the next start for the first and before the reply for the second, and a later start writes nothing.
+
+### When the person leaves the page
+
+- A removed picture stays while the person compares layouts. Changing appearance, widths or placement and **Preview layout** are not leaving. The page is left with **Back to CV**, or when Kareero closes the comparison to show something else.
+- The page then sends one `finish` request with the generation of the removal, only for a removal whose sentence it has shown. The native side deletes only while the latest edit of that CV is still that removal. It needs no open editor and no current source, and it does nothing when a newer editor of the same CV is already open. An editor which opens between two deletions stops the rest.
+- Asking for any photo change takes the removal back at once, before the answer arrives. Leaving during an Undo, or after an Undo which was refused or unanswered, sends no `finish` request. The page sends it again only when a later answer shows that the removal is still current and the page has said the later sentence again.
+- Only the editors of the same running Kareero are seen. With the same CV open in two of them, leaving the comparison in one deletes the copy while the other still offers Undo. That Undo is then refused, and **Check photo change** shows the current choice.
+- If the request never arrives, because the window was closed or the page reloaded, or the deletion cannot be saved, the picture stays, Undo works and the next visit shows the later sentence.
+- A removal made with an earlier version keeps its Undo until the page has shown that sentence and the person leaves. After a finished removal no Undo is offered, also by an earlier Kareero.
+
+### Earlier leftovers
+
+- After the window opens, and beside it, delete the pictures which are neither the current nor the Undo photo of the latest edit of their CV. An Undo photo is never deleted here, because an earlier version offered it without an end.
+- A CV is skipped when its editor is open, when its edit changes during the work or when its record cannot be read. A later start tries again. When nothing is left, a start writes nothing.
+
+### How long one deletion holds the store
+
+Each picture leaves in a save of its own after a removal and at the clean-up, and Kareero waits 150 ms between two of them, because another process waits at most 500 ms for this store. One such save should hold it for at most 300 ms with the largest photo. While it runs, the next load of the page and the closing of the window wait for it, and a photo which is being chosen at that moment can be dropped as if the choosing was cancelled, so that it has to be chosen again. A slower measurement calls for overwriting the pixels in parts of 4 MB, one save each, before the row is deleted.
+
+Measured for the storage work alone, with SQLite 3.54 and this store's table on a Linux computer with a solid state disk: one save which deletes the largest photo took 0.26 to 0.3 s, just within that limit. A slower disk takes longer, and a save from another process which waits more than 500 ms is then refused. Each leftover can cause this at most once. The time of the whole save in an installed build, on Windows and on macOS is not measured.
+
+Verify: Remove, change the widths, preview, Undo: the photo is back. Remove, then Undo which is refused or still unanswered, then leave: the copy is kept. Remove and leave: no copy for this CV remains and Undo is no longer offered. Closing the window right after Remove keeps the photo, and the next visit says so. A removal made with an earlier version keeps its Undo until the sentence was shown and the person leaves. Old unused photos are cleared after the window opens, one for each save, no Undo photo among them, and a save from another connection during the clean-up succeeds. The start of the application runs that clean-up, and it pauses after each picture.
 
 ## Review, file and history
 
