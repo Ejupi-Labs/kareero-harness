@@ -38,6 +38,8 @@ pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
 pub(crate) use continuity::{forget_watch_shortage, short_of_watches};
+#[cfg(test)]
+pub(crate) use returning::applicant_checks;
 pub(crate) use returning::{
     FirstApplicantAuthority, ReturningSnapshot, read_returning, with_protected_writing,
 };

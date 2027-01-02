@@ -167,8 +167,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 303)
-        self.assertEqual(len(set(CASES.values())), 303)
+        self.assertEqual(len(CASES), 306)
+        self.assertEqual(len(set(CASES.values())), 306)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -1948,7 +1948,7 @@ class AssessmentChecks(unittest.TestCase):
 
     def test_renumbering_and_personal_letter_cases_require_their_completion(self):
         groups = (*RENUMBERED.items(), *PERSONAL_LETTERS.items())
-        self.assertEqual(sum(len(names) for _, names in groups), 12)
+        self.assertEqual(sum(len(names) for _, names in groups), 15)
         for prefix, names in groups:
             for case in names:
                 with self.subTest(case=case):

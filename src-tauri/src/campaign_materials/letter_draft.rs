@@ -537,6 +537,9 @@ pub(super) mod tests {
     #[path = "local_access.rs"]
     mod local_access;
 
+    #[path = "packet_letters_together.rs"]
+    mod packet_letters_together;
+
     pub(in crate::campaign_materials) fn wording(
         opening: &str,
         motivation: &str,

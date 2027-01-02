@@ -191,6 +191,8 @@ pub(crate) fn with_protected_writing<T>(
     access: allocation::WritingAccess,
     visit: impl FnOnce(&allocation::HeldWritingOwner<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
+    #[cfg(test)]
+    applicant_checks::count();
     with_returning_control(
         config,
         workspace,
@@ -353,5 +355,18 @@ impl crate::saved_goal_entries::ApplicantAuthority for FirstApplicantAuthority {
             },
         )
         .map_err(|_| Unavailable)
+    }
+}
+
+/// How often this thread checked an applicant for use of the writing store.
+#[cfg(test)]
+pub(crate) mod applicant_checks {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub(super) fn count() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+    pub(crate) fn taken() -> usize {
+        COUNT.with(Cell::take)
     }
 }

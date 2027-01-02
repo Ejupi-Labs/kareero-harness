@@ -344,6 +344,87 @@ pub(super) fn record_reads(db: &Connection, operation: &Operation) -> bool {
     matches!(read_in(db, operation), Ok(Some(_)))
 }
 
+/// The access of each personal letter of one read, in the order asked. A
+/// letter whose record or applicant does not verify has none.
+pub(crate) type Originals<'a> = [Option<OriginalAccess<'a>>];
+
+/// Check the applicant once for several personal letters and lend each letter
+/// its own access. A change of the applicant during the callback refuses all.
+pub(crate) fn with_originals<T>(
+    config: Option<&Path>,
+    root: &Path,
+    operations: &[&Operation],
+    use_accesses: impl FnOnce(&Originals<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let config = config.ok_or(Error::ReviewUnavailable)?;
+    // The store is closed again before the applicant is checked: the callback
+    // opens it for each letter.
+    let frozen: Vec<_> = {
+        let mut bound = store(root, false)?.ok_or(Error::StoreUnavailable)?;
+        let tx = bound
+            .db
+            .transaction()
+            .map_err(|_| Error::StoreUnavailable)?;
+        let frozen = operations
+            .iter()
+            .map(|operation| {
+                validate_operation(operation).ok()?;
+                read_in(&tx, operation).ok()?
+            })
+            .collect();
+        tx.commit().map_err(|_| Error::StoreUnavailable)?;
+        bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+        frozen
+    };
+    let letters: Vec<_> = frozen
+        .iter()
+        .flatten()
+        .map(|(stored, proof)| (proof, inputs(&stored.draft)))
+        .collect();
+    preparation::with_historicals(config, root, &letters, |checked| {
+        let mut checked = checked.iter();
+        // The guards and projections live until every letter has been read.
+        let authorized: Vec<_> = operations
+            .iter()
+            .zip(&frozen)
+            .map(|(operation, frozen)| {
+                let (_, proof) = frozen.as_ref()?;
+                let (guard, direction) = checked.next()?.as_ref()?;
+                let projection = Projection {
+                    letter: proof.letter().clone(),
+                    direction: direction.clone(),
+                };
+                let recheck = move || guard.recheck();
+                #[cfg(target_os = "linux")]
+                let applicant =
+                    move |witness: &PendingWritingOwner| guard.matches_applicant(witness);
+                Some((
+                    *operation,
+                    projection,
+                    recheck,
+                    #[cfg(target_os = "linux")]
+                    applicant,
+                ))
+            })
+            .collect();
+        let accesses: Vec<_> = authorized
+            .iter()
+            .map(|letter| {
+                letter.as_ref().map(|letter| {
+                    OriginalAccess(Some(Authorized {
+                        operation: letter.0,
+                        projection: &letter.1,
+                        recheck: &letter.2,
+                        #[cfg(target_os = "linux")]
+                        matches_applicant: &letter.3,
+                    }))
+                })
+            })
+            .collect();
+        use_accesses(&accesses)
+    })
+}
+
 /// Check the recorded operation before asking which direction is current.
 /// A scoped caller may use the same material APIs for a source-only original.
 pub(crate) fn with_original<T>(

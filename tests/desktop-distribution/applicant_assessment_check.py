@@ -102,6 +102,10 @@ PERSONAL_LETTERS = {
         "a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation",
         "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",
         "a_new_personal_letter_takes_the_saved_details_and_none_which_cannot_be_read",),
+    "campaign_materials::letter_draft::tests::packet_letters_together::personal::": (
+        "many_personal_letters_are_read_under_one_applicant_check_and_a_changed_one_alone",
+        "an_applicant_who_changes_during_the_read_releases_no_personal_letter",
+        "letters_of_as_many_writing_directions_are_all_listed",),
 }
 for prefix, names in (*RENUMBERED.items(), *PERSONAL_LETTERS.items()):
     CASES.update({name: prefix + name for name in names})

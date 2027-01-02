@@ -143,6 +143,30 @@ fn save_direction(config: &Path, root: &Path) -> DirectionRevision {
     .unwrap()
 }
 
+fn revise_direction(
+    config: &Path,
+    root: &Path,
+    previous: &DirectionRevision,
+    wording: &str,
+) -> DirectionRevision {
+    direction(
+        config,
+        root,
+        DirectionIntent {
+            operation: Uuid::new_v4(),
+            expected_base: previous.revision,
+            action: DirectionAction::Revise {
+                direction: previous.direction,
+                content: DirectionContent {
+                    wording: wording.into(),
+                    languages: vec!["it".into(), "fr-CH".into()],
+                },
+            },
+        },
+    )
+    .unwrap()
+}
+
 fn withdraw_intent(previous: &DirectionRevision, operation: Uuid) -> DirectionIntent {
     DirectionIntent {
         operation,
@@ -412,8 +436,8 @@ fn writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_hi
 /// The helpers neither bypass ordinary custody nor enable a production route.
 pub(crate) mod local_letter_test_owner {
     use super::{
-        DirectionRevision, Unconfirmed, direction, initialized_command_applicant, save_direction,
-        withdraw_intent,
+        DirectionRevision, Unconfirmed, direction, initialized_command_applicant, revise_direction,
+        save_direction, withdraw_intent,
     };
     use crate::{
         applicant_enrollment_bootstrap::linux::anchor::{
@@ -466,6 +490,14 @@ pub(crate) mod local_letter_test_owner {
 
     pub(crate) fn save_short(owner: &Fixture) -> DirectionRevision {
         save_direction(&owner.config, &owner.root)
+    }
+
+    pub(crate) fn revise(
+        owner: &Fixture,
+        previous: &DirectionRevision,
+        wording: &str,
+    ) -> DirectionRevision {
+        revise_direction(&owner.config, &owner.root, previous, wording)
     }
 
     pub(crate) fn withdraw(

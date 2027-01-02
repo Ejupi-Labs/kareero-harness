@@ -23,10 +23,17 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 const LIST_LIMIT: usize = 32;
 const REPLY_LIMIT: usize = 1024 * 1024;
+/// A List starts no further letter after this long. The page waits ten seconds,
+/// and the final checks and the reply need the rest.
+const READ_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -62,6 +69,9 @@ pub(crate) enum Reply {
         reference: Box<Reference>,
         items: Vec<Row>,
         incomplete: bool,
+        /// Time ran out before every letter was read.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
     },
     Opened {
         reference: Box<Reference>,
@@ -83,6 +93,8 @@ struct StoreCut {
 
 impl StoreCut {
     fn open(root: &Path, leaf: &'static str) -> Result<Self, Error> {
+        #[cfg(test)]
+        store_openings::count();
         let owner = StoreFile::bind(root, leaf, true).map_err(|_| Error::StoreUnavailable)?;
         let read =
             open_bound_initialized_read(&owner, root, leaf).map_err(|_| Error::StoreUnavailable)?;
@@ -220,9 +232,15 @@ fn with_packet<T>(
 enum Candidate {
     Read(Option<Box<PacketLetter>>),
     Personal(Box<FileRequest>),
+    /// Time ran out before this letter was read.
+    Unread,
 }
 
-fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candidate>, bool), Error> {
+fn candidates(
+    root: &Path,
+    scope: &PacketLetterScope<'_>,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<(Vec<Candidate>, bool), Error> {
     let (claims, mut incomplete) = packet_candidates(root, scope, None)?;
     incomplete |= claims.len() > LIST_LIMIT;
     let mut found = Vec::new();
@@ -232,6 +250,7 @@ fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candida
         found.push(
             match prepared_letter::is_local_original(root, &claim.anchor.original) {
                 Ok(true) => Candidate::Personal(Box::new(claim)),
+                Ok(false) if !go_on() => Candidate::Unread,
                 Ok(false) => Candidate::Read(
                     read_packet_letter(root, scope, &claim, false, OriginalAccess::plain())
                         .unwrap_or(None)
@@ -244,30 +263,94 @@ fn candidates(root: &Path, scope: &PacketLetterScope<'_>) -> Result<(Vec<Candida
     Ok((found, incomplete))
 }
 
+/// The personal letters of one List, each read or left out on its own, and
+/// whether time ran out before all of them were read.
+type Personal = (Vec<Option<PacketLetter>>, bool);
+
+/// Check the applicant once, then open the packet once and verify every
+/// personal letter inside it.
+fn personal(
+    config: Option<&Path>,
+    root: &Path,
+    reference: &Reference,
+    claims: &[&FileRequest],
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<Personal, Error> {
+    let originals: Vec<_> = claims.iter().map(|claim| &claim.anchor.original).collect();
+    prepared_letter::with_originals(config, root, &originals, |accesses| {
+        with_packet(
+            root,
+            reference,
+            |scope| {
+                let mut unread = false;
+                let rows = claims
+                    .iter()
+                    .zip(accesses)
+                    .map(|(claim, access)| {
+                        let access = (*access)?;
+                        unread = unread || !go_on();
+                        if unread {
+                            return None;
+                        }
+                        read_packet_letter(root, scope, claim, false, access).unwrap_or(None)
+                    })
+                    .collect();
+                Ok((rows, unread))
+            },
+            || {},
+        )
+    })
+}
+
+struct Listing {
+    items: Vec<Row>,
+    incomplete: bool,
+    unread: bool,
+}
+
 fn list(
     config: Option<&Path>,
     root: &Path,
     reference: &Reference,
+    go_on: &mut dyn FnMut() -> bool,
     after_read: impl FnOnce(),
-) -> Result<(Vec<Row>, bool), Error> {
-    let (found, mut incomplete) =
-        with_packet(root, reference, |scope| candidates(root, scope), after_read)?;
+) -> Result<Listing, Error> {
+    let (found, mut incomplete) = with_packet(
+        root,
+        reference,
+        |scope| candidates(root, scope, go_on),
+        after_read,
+    )?;
+    let claims: Vec<_> = found
+        .iter()
+        .filter_map(|candidate| match candidate {
+            Candidate::Personal(claim) => Some(claim.as_ref()),
+            _ => None,
+        })
+        .collect();
+    let mut unread = false;
+    let mut rows = Vec::new();
+    if !claims.is_empty() {
+        // A store or the applicant which changes during this read fails its
+        // final check. Reading once more then holds the changed letter alone.
+        let read = personal(config, root, reference, &claims, go_on)
+            .or_else(|_| personal(config, root, reference, &claims, go_on));
+        if let Ok((read, stopped)) = read {
+            rows = read;
+            unread = stopped;
+        }
+    }
+    let mut rows = rows.into_iter();
     let mut items = Vec::new();
     let mut operations = HashSet::new();
     let mut versions = HashSet::new();
     for candidate in found {
         let row = match candidate {
             Candidate::Read(row) => row.map(|row| *row),
-            Candidate::Personal(claim) => {
-                prepared_letter::with_original(config, root, &claim.anchor.original, |access| {
-                    with_packet(
-                        root,
-                        reference,
-                        |scope| read_packet_letter(root, scope, &claim, false, access),
-                        || {},
-                    )
-                })
-                .unwrap_or(None)
+            Candidate::Personal(_) => rows.next().flatten(),
+            Candidate::Unread => {
+                unread = true;
+                None
             }
         };
         let Some(row) = row else {
@@ -290,7 +373,11 @@ fn list(
             pin: row.pin,
         });
     }
-    Ok((items, incomplete))
+    Ok(Listing {
+        items,
+        incomplete,
+        unread,
+    })
 }
 
 fn open(
@@ -321,25 +408,32 @@ impl Lookup {
     }
 
     pub(crate) fn read(self, config: Option<&Path>, root: &Path) -> Reply {
-        self.read_at_final_custody(config, root, || {})
+        let started = Instant::now();
+        self.read_while(config, root, &mut || started.elapsed() < READ_TIME, || {})
     }
 
-    fn read_at_final_custody(
+    /// `go_on` is asked before each letter of a List, `after_read` runs before
+    /// the final custody check of the first pass.
+    fn read_while(
         self,
         config: Option<&Path>,
         root: &Path,
+        go_on: &mut dyn FnMut() -> bool,
         after_read: impl FnOnce(),
     ) -> Reply {
         let result = match self.0 {
-            Request::List { reference } => {
-                list(config, root, &reference, after_read).map(|(items, incomplete)| {
-                    Reply::Listed {
-                        reference,
-                        items,
-                        incomplete,
-                    }
-                })
-            }
+            Request::List { reference } => list(config, root, &reference, go_on, after_read).map(
+                |Listing {
+                     items,
+                     incomplete,
+                     unread,
+                 }| Reply::Listed {
+                    reference,
+                    items,
+                    incomplete,
+                    unread,
+                },
+            ),
             // The applicant check is held around the whole read, so that a
             // personal letter is never verified without its own applicant.
             Request::Open { reference, pin } => {
@@ -378,6 +472,32 @@ pub(crate) fn read_with_final_custody_hook(
     after_read: impl FnOnce(),
 ) -> Reply {
     Lookup::parse(window, envelope).map_or(Reply::Unavailable, |lookup| {
-        lookup.read_at_final_custody(None, root, after_read)
+        lookup.read_while(None, root, &mut || true, after_read)
     })
+}
+
+/// A List whose time and surroundings the test decides.
+#[cfg(test)]
+pub(crate) fn read_while(
+    config: Option<&Path>,
+    root: &Path,
+    envelope: &Value,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Reply {
+    Lookup::parse("main", envelope).map_or(Reply::Unavailable, |lookup| {
+        lookup.read_while(config, root, go_on, || {})
+    })
+}
+
+/// How often this thread opened one of the packet's five stores.
+#[cfg(test)]
+pub(crate) mod store_openings {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub(super) fn count() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+    pub(crate) fn taken() -> usize {
+        COUNT.with(Cell::take)
+    }
 }
