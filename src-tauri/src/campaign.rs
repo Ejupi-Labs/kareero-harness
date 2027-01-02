@@ -48,6 +48,8 @@ pub(crate) use verify::public_openings::reviewed_application::{
 pub(crate) use verify::source_check;
 pub(crate) mod worker;
 pub(crate) use worker::terminal_command as terminal_worker_command;
+mod worker_report;
+pub(crate) use worker_report::growing_delay;
 
 use crate::vacancy_assessment;
 use provider_connections::{
@@ -73,6 +75,7 @@ use std::{
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
+use worker_report::{Passing, Subject};
 
 const FILE: &str = "campaigns.sqlite3";
 const APPLICATION_ID: i64 = 1263752014;
@@ -1207,10 +1210,43 @@ enum Admission {
 }
 
 fn claim(root: &Path, at: i64, mode: worker::Mode) -> Result<Option<Claim>> {
-    match claim_in_goal(root, at, mode, None)? {
+    match claim_in_goal(root, at, mode, None, None)? {
         Admission::Idle => Ok(None),
         Admission::Claimed(claim) => Ok(Some(*claim)),
         Admission::Replayed(_) => Err(Error::StoreUnavailable),
+    }
+}
+
+/// The worker's claim. Plans which are held or cannot be read are passed over, and
+/// the next due one is claimed. With the claim comes what to hold if it fails.
+fn claim_passing(
+    root: &Path,
+    at: i64,
+    passing: &mut Passing<'_>,
+) -> Result<Option<(Claim, Subject)>> {
+    match claim_in_goal(
+        root,
+        at,
+        worker::Mode::Background,
+        None,
+        Some(&mut *passing),
+    )? {
+        Admission::Idle => Ok(None),
+        Admission::Claimed(claim) => {
+            let subject = passing.claimed.take().ok_or(Error::StoreUnavailable)?;
+            Ok(Some((*claim, subject)))
+        }
+        Admission::Replayed(_) => Err(Error::StoreUnavailable),
+    }
+}
+
+fn search_subject(db: &Connection, campaign: &str, revision: i64) -> Subject {
+    Subject {
+        campaign: campaign.into(),
+        revision,
+        control_revision: worker::settings(db, campaign, revision)
+            .map_or(0, |settings| settings.control_revision),
+        operation: None,
     }
 }
 
@@ -1219,6 +1255,7 @@ fn claim_in_goal(
     at: i64,
     mode: worker::Mode,
     scope: Option<(Uuid, &GoalRun)>,
+    mut passing: Option<&mut Passing<'_>>,
 ) -> Result<Admission> {
     let Some(mut db) = open(root, false)? else {
         return if scope.is_some() {
@@ -1283,35 +1320,81 @@ fn claim_in_goal(
         } else {
             (None, None, None)
         };
-    let mut paused_any = false;
-    let row = loop {
-        let filter = worker::claim_filter(&tx, mode)?;
-        let row: Option<(String, i64, String, i64)> = tx.query_row(
-            &format!("SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
-            AND json_extract(plan,'$.expiresAt')>?1 AND used<json_extract(plan,'$.maxRuns')
+    let filter = worker::claim_filter(&tx, mode)?;
+    // A plan which is not JSON is selected too, so that it is held and listed.
+    let due_plans = tx
+        .prepare(&format!(
+            "SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
+            AND CASE WHEN json_valid(plan)
+                THEN json_extract(plan,'$.expiresAt')>?1 AND used<json_extract(plan,'$.maxRuns')
+                ELSE 1 END
             AND NOT EXISTS(SELECT 1 FROM attempts WHERE campaign=campaigns.id AND status='claimed' AND abs(started-?1)<?4)
             AND (?2 IS NULL OR (id=?2 AND revision=?3))
-            {filter} ORDER BY next_due,id LIMIT 1"), params![at, selected_campaign, selected_revision, RECENT_CLAIM_SECONDS], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-        ).optional().map_err(database_error)?;
-        // A process which stopped before recording its third lost reply.
-        match &row {
-            Some((campaign, revision, ..)) if pause_after_losses(&tx, campaign, *revision, at)? => {
-                paused_any = true;
-            }
-            _ => break row,
+            {filter} ORDER BY next_due,id"
+        ))
+        .map_err(database_error)?
+        .query_map(
+            params![at, selected_campaign, selected_revision, RECENT_CLAIM_SECONDS],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get_ref(2)?.as_str().ok().map(str::to_owned),
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .map_err(database_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(database_error)?;
+    let mut paused_any = false;
+    let mut chosen = None;
+    for (campaign, revision, raw, due) in due_plans {
+        let subject = passing
+            .as_ref()
+            .map(|_| search_subject(&tx, &campaign, revision));
+        if let (Some(passing), Some(subject)) = (&passing, &subject)
+            && passing.held(subject)
+        {
+            continue;
         }
-    };
-    let Some((campaign, revision, raw, due)) = row else {
+        let plan = match pause_after_losses(&tx, &campaign, revision, at) {
+            // A process which stopped before recording its third lost reply.
+            Ok(true) => {
+                paused_any = true;
+                continue;
+            }
+            Ok(false) => raw
+                .ok_or(Error::StoreUnavailable)
+                .and_then(|raw| stored::<Plan>(&raw))
+                .and_then(|plan| {
+                    plan.effective_search_budget()
+                        .valid()
+                        .then_some(plan)
+                        .ok_or(Error::StoreUnavailable)
+                }),
+            Err(error) => Err(error),
+        };
+        match (plan, &mut passing) {
+            (Ok(plan), passing) => {
+                // Taken before the claim is saved: nothing may fail between the two.
+                if let Some(passing) = passing {
+                    passing.claimed = subject;
+                }
+                chosen = Some((campaign, revision, plan, due));
+                break;
+            }
+            (Err(_), Some(passing)) => passing.failed.extend(subject),
+            (Err(error), None) => return Err(error),
+        }
+    }
+    let Some((campaign, revision, plan, due)) = chosen else {
         if paused_any {
             tx.commit().map_err(database_error)?;
         }
         return Ok(Admission::Idle);
     };
     let id = request.unwrap_or_else(Uuid::new_v4);
-    let plan: Plan = stored(&raw)?;
-    if !plan.effective_search_budget().valid() {
-        return Err(Error::StoreUnavailable);
-    }
     tx.execute(
         "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,'claimed',?6)",
         params![
@@ -1432,7 +1515,11 @@ fn return_unsent_run(db: &Connection, claim: &Claim) -> Result<()> {
     let Some((previous, earlier)) = previous else {
         return Ok(());
     };
-    let Some(since) = stored::<Evidence>(&earlier)?.not_sent_since_due else {
+    // A damaged earlier record is left as it is.
+    let Some(since) = stored::<Evidence>(&earlier)
+        .ok()
+        .and_then(|evidence| evidence.not_sent_since_due)
+    else {
         return Ok(());
     };
     let mut evidence: Evidence = stored(&raw)?;
@@ -1510,14 +1597,69 @@ fn candidate_evidence(
     ("completed", evidence)
 }
 
+#[cfg(test)]
 fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
-    let (status, mut evidence) = match result {
+    let (status, evidence) = answer(&claim, result);
+    save_answer(root, &claim, status, evidence)
+}
+
+/// How long the saving of a claimed search's answer waits before each further try.
+const ANSWER_SAVE_WAITS: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
+/// Save the answer of a claimed search, which was paid for. A save which fails is
+/// made again, each time after the claim is read again. Nothing is searched again.
+async fn keep_answer(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
+    let (status, evidence) = answer(&claim, result);
+    let saved = wire(&evidence)?;
+    let mut outcome = save_answer(root, &claim, status, evidence);
+    for wait in ANSWER_SAVE_WAITS {
+        if !matches!(outcome, Err(Error::StoreUnavailable)) {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        outcome = match settled_answer(root, &claim) {
+            Ok(Some(receipt)) => Ok(receipt),
+            Ok(None) => save_answer(root, &claim, status, stored(&saved)?),
+            Err(error) => Err(error),
+        };
+    }
+    outcome
+}
+
+/// The receipt of a claim which an earlier try, or another save, already settled.
+fn settled_answer(root: &Path, claim: &Claim) -> Result<Option<Value>> {
+    let db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
+    let (status, evidence): (String, String) = db
+        .query_row(
+            "SELECT status,evidence FROM attempts WHERE id=?1",
+            [claim.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database_error)?;
+    if status == "claimed" {
+        return Ok(None);
+    }
+    Ok(Some(attempt_receipt(
+        &claim.campaign,
+        claim.revision,
+        claim.id,
+        &status,
+        &stored(&evidence)?,
+    )))
+}
+
+fn answer(claim: &Claim, result: DiscoveryResult) -> (&'static str, Evidence) {
+    match result {
         DiscoveryResult::Completed {
             leads,
             model,
             usage,
             diagnostic,
-        } => candidate_evidence(&claim, leads, model, usage, diagnostic, None),
+        } => candidate_evidence(claim, leads, model, usage, diagnostic, None),
         DiscoveryResult::Partial {
             leads,
             model,
@@ -1529,7 +1671,7 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
                 reason,
                 search_budget: claim.plan.effective_search_budget(),
             };
-            candidate_evidence(&claim, leads, model, usage, diagnostic, Some(partial))
+            candidate_evidence(claim, leads, model, usage, diagnostic, Some(partial))
         }
         DiscoveryResult::InvalidResponse { diagnostic } => (
             "invalid_response",
@@ -1554,7 +1696,10 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
             },
         ),
         DiscoveryResult::Uncertain => ("uncertain", Evidence::default()),
-    };
+    }
+}
+
+fn save_answer(root: &Path, claim: &Claim, status: &str, mut evidence: Evidence) -> Result<Value> {
     let mut db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1579,16 +1724,24 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
         return Err(Error::StoreUnavailable);
     }
     if status == "completed" {
-        advance::admit_from_search_plan(&tx, &claim, &evidence)?;
+        advance::admit_from_search_plan(&tx, claim, &evidence)?;
     }
     if evidence.not_sent_since_due.is_some() {
-        return_unsent_run(&tx, &claim)?;
+        return_unsent_run(&tx, claim)?;
     }
     if status == "uncertain"
         && Uuid::parse_str(&claim.campaign)
             .is_ok_and(|id| revision(&tx, id, claim.revision).is_ok())
     {
-        pause_after_losses(&tx, &claim.campaign, claim.revision, claim.at)?;
+        // A damaged earlier run must not lose this answer. The next claim of the plan
+        // meets it and holds the plan.
+        tx.execute_batch("SAVEPOINT losses")
+            .map_err(database_error)?;
+        if pause_after_losses(&tx, &claim.campaign, claim.revision, claim.at).is_err() {
+            tx.execute_batch("ROLLBACK TO losses")
+                .map_err(database_error)?;
+        }
+        tx.execute_batch("RELEASE losses").map_err(database_error)?;
     }
     tx.commit().map_err(database_error)?;
     Ok(attempt_receipt(
@@ -1652,7 +1805,7 @@ where
     } else {
         DiscoveryResult::NotDispatched
     };
-    finish(root, claim, result)
+    keep_answer(root, claim, result).await
 }
 
 async fn run_goal_campaign<F>(
@@ -1673,7 +1826,13 @@ where
     if request.expected_revision < 1 || request.expected_due < 0 {
         return Err(Error::InvalidRequest);
     }
-    match claim_in_goal(root, clock(), worker::Mode::Manual, Some((goal, &request)))? {
+    match claim_in_goal(
+        root,
+        clock(),
+        worker::Mode::Manual,
+        Some((goal, &request)),
+        None,
+    )? {
         Admission::Claimed(claim) => settle_due(root, *claim, clock, check_binding, discover).await,
         Admission::Idle => Ok(json!({"version":1,"status":"idle"})),
         Admission::Replayed(receipt) => Ok(receipt),

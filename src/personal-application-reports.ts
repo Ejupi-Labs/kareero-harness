@@ -1,4 +1,5 @@
 import { isGoalId, type Invoke } from './local-goals';
+import { isStoppedState, type StoppedAction, type StoppedState } from './stopped-first-save';
 import { type PreviousReportSaves, type OriginalReportReceipt, recognizedOriginal } from './previous-report-saves';
 import { calendarDate, channelLabels, samePosting, validReport, type PostingReference, type ApplicantReport, type ReportRequest } from './prior-application-history-page';
 
@@ -6,6 +7,8 @@ type Returned = Extract<Awaited<ReturnType<PreviousReportSaves['read']>>, { kind
 export type PersonalReports = Returned & { reports: ApplicantReport[] };
 export type PersonalOriginal = PersonalReports['originals'][number];
 export type ReportResult = OriginalReportReceipt | { kind: 'unconfirmed' | 'unavailable' | 'proved_absent' };
+/** The reports cannot be read because a save stopped; the page says so and may offer one action. */
+export type StoppedReports = { kind: 'stopped'; state: StoppedState };
 export type ReportRetryOffer = Readonly<{
   kind: 'retry_offered'; posting: PostingReference; request: ReportRequest; saveNumber: number; consentId: string;
 }>;
@@ -119,9 +122,25 @@ export function reconcilesPersonalReports(previous: PersonalReports, next: Perso
   return original?.state === 'committed_original' && sameOriginalReceipt(original.receipt, receipt);
 }
 
+function reportsOrStopped(raw: unknown, posting: PostingReference): PersonalReports | StoppedReports | null {
+  if (!fields(raw, ['kind', 'state'])) return personalView(raw, posting);
+  const { kind, state } = raw as StoppedReports;
+  // Only followed companies have a first record to finish.
+  return kind === 'stopped' && isStoppedState(state) && state !== 'finish-first-company' ? { kind, state } : null;
+}
+
 export function personalApplicationReports(call: Invoke, posting: PostingReference) {
   async function read(entry: string) {
     return personalView(await call('read_personal_application_reports', { input: { entry } }), posting);
+  }
+
+  /** Like `read`, and also says why the reports cannot be read. */
+  async function observe(entry: string) {
+    return reportsOrStopped(await call('read_personal_application_reports', { input: { entry } }), posting);
+  }
+
+  async function recover(entry: string, action: StoppedAction) {
+    return reportsOrStopped(await call('recover_stopped_application_reports', { input: { entry, action } }), posting);
   }
 
   function result(raw: unknown, request: ReportRequest): ReportResult {
@@ -133,7 +152,7 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
     return { kind: 'unavailable' };
   }
 
-  async function observe(command: 'save_prior_application_report' | 'check_prior_application_report',
+  async function record(command: 'save_prior_application_report' | 'check_prior_application_report',
     entry: string, request: ReportRequest) {
     return result(await call(command, { input: { entry, request } }), request);
   }
@@ -164,8 +183,8 @@ export function personalApplicationReports(call: Invoke, posting: PostingReferen
       ? candidate.requestId : null;
   }
   return {
-    read, offer, prepare, retry,
-    save: (entry: string, request: ReportRequest) => observe('save_prior_application_report', entry, request),
-    check: (entry: string, request: ReportRequest) => observe('check_prior_application_report', entry, request),
+    read, observe, recover, offer, prepare, retry,
+    save: (entry: string, request: ReportRequest) => record('save_prior_application_report', entry, request),
+    check: (entry: string, request: ReportRequest) => record('check_prior_application_report', entry, request),
   };
 }

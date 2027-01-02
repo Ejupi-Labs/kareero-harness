@@ -105,7 +105,7 @@ pub(crate) fn restore_stopped_follow_records(
                 return Ok(());
             }
             let _registry_lock = lock_original(&registry.main)?;
-            if !stopped_save::journal_active(&registry.journal)? {
+            if !stopped_save::interrupted_transaction(&registry.main, &registry.journal)? {
                 return Ok(());
             }
             let writable = registry.writable.as_ref().ok_or(Unconfirmed)?;
@@ -384,7 +384,7 @@ impl OriginalCompanyWriter<'_> {
             return Ok(());
         };
         let mut pair = CompanyWritePair::open(&guard, &ready, None)?;
-        if !stopped_save::journal_active(&pair.read_journal)? {
+        if !stopped_save::interrupted_transaction(&pair.main, &pair.read_journal)? {
             return Ok(());
         }
         pair.open_write_journal()?;

@@ -100,7 +100,8 @@ PERSONAL_LETTERS = {
     "campaign_materials::letter_draft::tests::local_access::": (
         "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",
         "a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation",
-        "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",),
+        "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",
+        "a_new_personal_letter_takes_the_saved_details_and_none_which_cannot_be_read",),
 }
 for prefix, names in (*RENUMBERED.items(), *PERSONAL_LETTERS.items()):
     CASES.update({name: prefix + name for name in names})
@@ -148,6 +149,7 @@ COMPANY_WRITES = (
     "competing_follow_reviews_preserve_one_original_and_its_private_reason",
     "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
     "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
+    "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -215,13 +217,27 @@ PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
     "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
+    "private_note_set_up_completes_every_stop_of_a_first_save",
+    "private_note_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_note_save_is_finished_only_by_the_person",
+    "private_note_set_up_is_never_offered_for_a_store_it_cannot_prove",
 )
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
-EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+REPORT_STOPPED_CASES = (
+    "report_set_up_completes_every_stop_of_a_first_save",
+    "report_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_report_save_is_finished_only_by_the_person",
+    "report_set_up_is_never_offered_for_a_store_it_cannot_prove",
+)
+REPORT_STOPPED_OWNER = "saved_goal_entries::application_history::tests::stopped_reports::"
+CASES.update({name: REPORT_STOPPED_OWNER + name for name in REPORT_STOPPED_CASES})
+CHECKS.update({name: "KAREERO_REPORT_STOPPED_CHECK " + name for name in REPORT_STOPPED_CASES})
+EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES, *REPORT_STOPPED_CASES)
 REINSTATEMENT_TRANSACTION = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
-RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES,
+                  *REPORT_STOPPED_CASES)
 COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
@@ -234,6 +250,8 @@ EMPLOYER_TRANSACTION_CASES = {
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
     REINSTATEMENT_TRANSACTION: "transaction_tests",
     "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
+    "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start":
+        "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
@@ -440,6 +458,7 @@ SAVE_ACCOUNT = {
         "revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head",
     ),
     WRITING + "store_initialization::direction_history::finish_interrupted::": (
+        "finishing_keeps_a_journal_beside_an_emptied_database",
         "finishing_refuses_a_database_that_the_history_does_not_describe",
         "finishing_that_stops_again_can_be_repeated",
         "history_entry_cut_short_by_a_failed_write_is_finished",
@@ -581,6 +600,7 @@ CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCA
                  "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
                  "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK", "KAREERO_PRIVATE_EXPERIENCE_CHECK",
+                 "KAREERO_REPORT_STOPPED_CHECK",
                  DISCOVERY_CONFIRMED, *CAMPAIGN_MARKERS.values())
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
@@ -1298,6 +1318,12 @@ def invoke(binary, directory, environment, arguments):
             finally:
                 print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
         if case is not None:
+            if case in REPORT_STOPPED_CASES:
+                # Each stop needs a new History entry and a new report save.
+                limit = 540
+            elif case == "private_note_set_up_completes_every_stop_of_a_first_save":
+                # Every stop is completed, used and read again.
+                limit = 360
             return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
@@ -1448,7 +1474,7 @@ PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
                 "writing-return", WRITING_FACTS, *LOCAL_LETTER_CASES,
                 *(name for names in (*RENUMBERED.values(), *PERSONAL_LETTERS.values()) for name in names),
-                *REPORT_STORAGE),
+                *REPORT_STORAGE, *REPORT_STOPPED_CASES),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
     "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
     "history": (*REPORT_RETURN, *ACCEPTED_RETURN),

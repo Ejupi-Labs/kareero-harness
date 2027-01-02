@@ -19,7 +19,7 @@ type Options = {
   active: () => boolean;
   onBack: () => void;
   onGraphicalHistory?: (file: GraphicalFileReference) => void;
-} & Pick<Parameters<typeof mountCampaignCvDraft>[1], 'announce' | 'appStatus' | 'appStatusPublication' | 'correctSource'>;
+} & Pick<Parameters<typeof mountCampaignCvDraft>[1], 'announce' | 'appStatus' | 'appStatusPublication' | 'correctSource' | 'contactDetails'>;
 const automatic: CvLayout = { profile: 'two_columns_v1', widths: 'equal', startNext: null };
 
 function compatibleHead(view: DraftView, frozen: GraphicalReview): boolean {
@@ -97,7 +97,7 @@ export async function resumeGraphicalDraft(host: HTMLElement, options: Options):
     editor = mountCampaignCvDraft(host, {
       initial: view, focusOnMount: true, service, makeId: newGoalId, workspace: options.workspace,
       announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication,
-      correctSource: options.correctSource,
+      correctSource: options.correctSource, contactDetails: options.contactDetails,
       reviewIsValid, documentIsValid: validDocument, receipts: new SavedCvReceipts(goalId, options.call),
       async readEarlierSection(operation) {
         const page = await bounded(readMaterialPage(options.call, goalId, null, operation.operationId));

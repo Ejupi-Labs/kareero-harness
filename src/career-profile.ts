@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { captureDocumentScroll } from './document-recovery-feedback';
-import { createContactDetailsPage, type ContactDetailsAdapter } from './contact-details';
+import { createContactDetailsPage, discardedWords, type ContactDetailsAdapter } from './contact-details';
 import { createApplicantEnrollment, createApplicantReturn, createApplicantReview, hasRecognizableApplicantName, type ApplicantReviewPresentation, type NamedEnrollmentResult } from './native-applicant-review';
 import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
 import { newGoalId } from './local-goals';
@@ -98,19 +98,20 @@ export function createCareerProfile(options: Options) {
   const applicantView = () => view === 'applicant-setup' || view === 'applicant-return';
   // Pages of this profile which a change in the facts must leave alone.
   const otherPage = () => applicantView() || view === 'contact';
+  /** The page of contact details stands over a document, outside this profile. */
+  let contactAway = false;
   const announce = (text: string) => { if (!disposed && container?.isConnected && !otherPage()) options.announce?.(text); };
   const contact = options.contactDetails ? createContactDetailsPage({
     adapter: options.contactDetails, makeId, deadlineMs,
     onBack: () => { changeView('list'); render('contact-details'); },
     onDiscard: (dropped, saveMayStand) => {
       changeView('list');
-      message = saveMayStand ? `${dropped ? 'What you typed was discarded. ' : ''}The last save may still have taken effect. Open Name and contact details to see what is saved.`
-        : dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+      message = discardedWords(dropped, !!saveMayStand);
       render('contact-details');
       if (message) announce(message);
     },
     onChange: () => { if (view === 'list') render(); },
-    announce: text => { if (!disposed && container?.isConnected && view === 'contact') options.announce?.(text); },
+    announce: text => { if (!disposed && (contactAway || container?.isConnected && view === 'contact')) options.announce?.(text); },
   }) : null;
 
   function retireReturn() {
@@ -910,6 +911,13 @@ export function createCareerProfile(options: Options) {
       return () => {
         if (container === el && applicationReturn === back) this.unmount();
       };
+    },
+    /** The same page of contact details, with what was typed there, opened over a document. */
+    mountContactDetails(el: HTMLElement, back: (said?: string) => void) {
+      if (!contact || container || disposed) return () => {};
+      contactAway = true;
+      contact.mount(el, back);
+      return () => { contact.unmount(); contactAway = false; };
     },
     mount(el: HTMLElement) {
       container = el;

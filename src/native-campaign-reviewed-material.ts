@@ -8,7 +8,8 @@ import { isLaterVersion, validDraftContactDetails } from './document-lines';
 import { isGoalId } from './local-goals';
 import { SavedCvReceipts } from './saved-cv-receipt';
 import { createProfileAdapter } from './local-profile-facts';
-import { createCampaignReviewedMaterial, validHistoricalProjection, validHistoricalMaterial, type LetterDraftSave, type LetterHistoryAnchor, type LetterRead, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService, type HistoryPage, type HistoryItem, type UnavailableSectionReview } from './campaign-reviewed-material';
+import type { ContactAccess } from './document-contact-notices';
+import { createCampaignReviewedMaterial, type ContactRefusal, validHistoricalProjection, validHistoricalMaterial, type LetterDraftSave, type LetterHistoryAnchor, type LetterRead, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService, type HistoryPage, type HistoryItem, type UnavailableSectionReview } from './campaign-reviewed-material';
 import { readLetterDraftResult, validLetterRevision } from './campaign-letter-draft';
 import type { PacketContext, SavedMaterialLocation } from './campaign-document-packet';
 import type { PacketPublication } from './campaign-packet-row';
@@ -22,7 +23,7 @@ import type { WritingPreferenceAccess } from './writing-preference-view-contract
 import type { UnreadableReview } from './unreadable-review';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string };
+type Options = WritingPreferenceAccess & { onLocateSavedFile?: (file: SavedMaterialLocation, current: () => boolean) => Promise<boolean>; cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; context: PacketContext; goalTitle?: string; publication?: PacketPublication; letterPublication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onBack: () => void; announce?: (text: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Call; makeId?: () => string; contactDetails?: ContactAccess };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -335,6 +336,12 @@ function createNativeLetterSave(call: Call, deadlineMs = 10_000): LetterDraftSav
   };
 }
 
+/** The two refusals of a preparation which came before anything was written. */
+function contactRefusal(reason: unknown): ContactRefusal | null {
+  return reason === 'contact_details_unreadable' ? 'contact_unreadable'
+    : reason === 'too_long_with_contact_details' ? 'too_long' : null;
+}
+
 export function createNativeCampaignReviewedMaterial(options: Options) {
   const call: Call = options.call ?? invoke;
   const profile = createProfileAdapter(call);
@@ -344,7 +351,7 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     async narrative(fileVersionId, contentDigest, offset) { try { const r = await call('read_campaign_narrative', { input: { fileVersionId, contentDigest, offset } }); return object(r) && typeof r.fileVersionId === 'string' && typeof r.contentDigest === 'string' && typeof r.offset === 'number' && typeof r.text === 'string' && (r.nextOffset === null || typeof r.nextOffset === 'number') ? { outcome: 'available', value: { fileVersionId: r.fileVersionId, contentDigest: r.contentDigest, offset: r.offset, text: r.text, nextOffset: r.nextOffset } } : { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
     catalogue: (goalId, before) => readMaterialHistoryPage(call, goalId, before),
     list: (goalId, before, operationId) => readMaterialPage(call, goalId, before, operationId),
-    async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch (reason) { return refused(reason); } },
+    async review(input: MaterialRequest) { try { const r = await call('review_campaign_material', { input }); return object(r) ? { outcome: 'available', value: r as unknown as MaterialReview } : { outcome: 'unavailable' }; } catch (reason) { const contact = contactRefusal(reason); return contact ? { outcome: contact } : refused(reason); } },
     ...(options.writingPreferences ? {
       async checkLetterInputs(request: MaterialRequest, publication: PacketPublication) {
         return call('review_campaign_material', { input: { action: 'check_letter_inputs', request, publication } });
@@ -354,7 +361,7 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
           const response = await call('review_campaign_material', { input: { action: 'check_local_letter', request } });
           return object(response) ? { outcome: 'available' as const, value: response as unknown as LocalLetterExpected } : { outcome: 'unavailable' as const };
         } catch (reason) {
-          return reason === 'too_long_with_contact_details' ? { outcome: 'too_long' as const } : { outcome: 'unavailable' as const };
+          return { outcome: contactRefusal(reason) ?? 'unavailable' as const };
         }
       },
       async prepareLocalLetter(request: MaterialRequest, intent: LocalLetterIntent) {
@@ -365,7 +372,8 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
           // A changed source or direction, and a letter which would be too long, are
           // rejected before the material is committed. An unconfirmed write must
           // keep its original operation and intent.
-          if (reason === 'too_long_with_contact_details') return { outcome: 'too_long' as const };
+          const contact = contactRefusal(reason);
+          if (contact) return { outcome: contact };
           return reason === 'stale_revision' || reason === 'stale_evidence'
             ? { outcome: 'stale' as const } : { outcome: 'unavailable' as const };
         }
@@ -383,6 +391,7 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
   };
   return createCampaignReviewedMaterial({ context: options.context, goalTitle: options.goalTitle, publication: options.publication, letterPublication: options.letterPublication,
     writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
+    contactDetails: options.contactDetails,
     cvReceipts: new SavedCvReceipts(options.context.selection.goalId, call),
     checkDraftEntry: options.checkDraftEntry, service, cvDrafts: createNativeCvDraftService(call), readLetter: createNativeLetterRead(call),
     saveLetterDraft: createNativeLetterSave(call),

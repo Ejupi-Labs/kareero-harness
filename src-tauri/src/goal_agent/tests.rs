@@ -3,6 +3,7 @@ use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
 mod application_ways;
 mod captured_packet_attachments;
+mod contact_details_requests;
 mod employer_replies;
 mod employer_reply_journey;
 mod excluded_employers;

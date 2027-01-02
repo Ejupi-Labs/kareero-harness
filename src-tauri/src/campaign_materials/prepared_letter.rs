@@ -7,7 +7,10 @@ use super::local_letter_preparation::{
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::applicant_enrollment_bootstrap::linux::anchor::PendingWritingOwner;
-use crate::{contact_details::DocumentDetails, packet_export::with_contact_details};
+use crate::{
+    contact_details::DocumentDetails,
+    packet_export::{same_parts::holds_the_same_parts, with_contact_details},
+};
 use rusqlite::Connection;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -125,14 +128,17 @@ pub(super) fn letter_bytes(
     paragraphs: &[Paragraph],
     contact_details: Option<&DocumentDetails>,
 ) -> Result<Vec<u8>, Error> {
-    match contact_details {
+    let bytes = match contact_details {
         None => packet_export::doc_bytes(paragraphs),
         Some(block) => with_contact_details::doc_bytes(&with_contact_details::letter_lines(
             block.details(),
             paragraphs,
         )),
     }
-    .map_err(|_| Error::StoreUnavailable)
+    .map_err(|_| Error::StoreUnavailable)?;
+    #[cfg(test)]
+    let bytes = super::kept_word_files::from_the_writer(bytes);
+    Ok(bytes)
 }
 
 fn original_bytes(
@@ -295,7 +301,8 @@ fn read_in(db: &Connection, operation: &Operation) -> Result<Option<(Stored, Pro
     }
     frozen.verify(operation, &content_digest)?;
     let details = frozen.source_draft.contact_details.as_ref();
-    if bytes != original_bytes(frozen.proof.letter(), details)? {
+    let written = original_bytes(frozen.proof.letter(), details)?;
+    if !holds_the_same_parts(&bytes, &written) {
         return Err(Error::StoreUnavailable);
     }
     let inspected = career_documents::inspect(filename(&Kind::Letter), bytes.clone())
@@ -507,8 +514,8 @@ fn with_sources<T>(
 }
 
 pub(crate) fn expected(config: &Path, root: &Path, request: &Request) -> Result<Expected, Error> {
-    // No preparation puts contact details on a document yet.
-    expected_with_details(config, root, request, None)
+    let details = saved_contact_details(root)?;
+    expected_with_details(config, root, request, details.as_ref())
 }
 
 /// With contact details the letter is also composed, without being kept, to
@@ -683,8 +690,12 @@ pub(crate) fn prepare(
     request: &Request,
     intent: &Intent,
 ) -> Result<Review, Error> {
-    // No preparation puts contact details on a document yet.
-    prepare_with_details(reviews, config, root, request, intent, None)
+    // A recorded preparation answers without reading the details again.
+    if let Some(operation) = existing(root, request)? {
+        return replay(config, root, &operation, request, intent);
+    }
+    let details = saved_contact_details(root)?;
+    prepare_with_details(reviews, config, root, request, intent, details.as_ref())
 }
 
 /// The details stand on the frozen source draft. They are not among the inputs

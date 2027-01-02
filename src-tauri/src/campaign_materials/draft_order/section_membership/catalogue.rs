@@ -127,7 +127,7 @@ impl SectionMembership {
             || revision.authored_wording_digest
                 != material.authored_wording.as_ref().map(key).transpose()?
             || order_for(material) != revision.order
-            || docx(material)? != stored.bytes
+            || !docx_holds(material, &stored.bytes)?
             || ((material.section_membership.is_some() || material.authored_wording.is_some())
                 && stored.save_attempted != has_exact_file_claim(db, *draft_id, operation)?)
         {

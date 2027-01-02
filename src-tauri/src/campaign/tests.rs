@@ -8,6 +8,7 @@ mod lost_replies;
 #[path = "network_journey.rs"]
 mod network_journey;
 mod use_after_expiry;
+mod worker_turns;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use employer_packet_fixture::review_employer_packets;
 
@@ -2074,6 +2075,8 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
 
         for legacy in [true, false] {
             let campaign_id = Uuid::new_v4();
+            // Neither the search nor the model may receive them.
+            crate::contact_details::marker::save(root);
             let mut input = review_input(
                 goal_id,
                 campaign_id,
@@ -2107,11 +2110,14 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                 worker::Mode::Manual,
                 || at,
                 accept,
-                |_| async {
-                    completed(vec![Lead {
-                        source_url: source_url.into(),
-                        title: "Synthetic technical vacancy".into(),
-                    }])
+                |discovery| {
+                    crate::contact_details::marker::assert_absent(&format!("{discovery:?}"));
+                    async {
+                        completed(vec![Lead {
+                            source_url: source_url.into(),
+                            title: "Synthetic technical vacancy".into(),
+                        }])
+                    }
                 },
             )
             .await
@@ -2214,6 +2220,7 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
             }
 
             let qualified = matching::assess_semantic(root, assess(), || at, |_| Ok(()), |_, data| async move {
+                crate::contact_details::marker::assert_absent(&data.to_string());
                 let passage = data["passages"].as_array().unwrap().iter().position(|row| row["text"] == requirement).unwrap();
                 assert_eq!(data["facts"][0]["contribution"], fact_line);
                 Ok(json!({"complete":true,"unresolved":[],"entries":[{

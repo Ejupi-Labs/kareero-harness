@@ -314,6 +314,22 @@ fn resolve_company(
         .unwrap()
 }
 
+/// Remove the database and journal which a set up of private notes created.
+fn remove_note_pair(folder: &std::path::Path) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            remove_note_pair(&entry.path());
+        } else if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("private-employer-experiences.sqlite3")
+        {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+}
+
 impl Entries {
     pub(crate) fn prove_original_employer_choice<T: Eq>(
         profile: &std::path::Path,
@@ -413,6 +429,31 @@ impl Entries {
             .err(),
             Some(json!("unavailable"))
         );
+        // A first save which stopped right after its marker: the ordinary command
+        // reports it, completes it once asked and reads the note again.
+        let account = policy_owner.parent().unwrap();
+        let record = account.join("private-employer-experiences.owner");
+        let marker = account.join("private-employer-experiences.spent");
+        let untouched = std::fs::read(&record).unwrap();
+        std::os::unix::fs::OpenOptionsExt::mode(
+            std::fs::OpenOptions::new().create_new(true).write(true),
+            0o600,
+        )
+        .open(&marker)
+        .unwrap();
+        assert_eq!(open_note(first.evidence), json!({"status":"set-up-again"}));
+        for action in ["set-up", "set-up", "finish-save"] {
+            let shown = request(
+                COMPANY_NOTE,
+                json!({"entry":entry, "action":action, "evidence":first.evidence}),
+            );
+            assert_eq!(shown["status"], "ready");
+            assert!(shown["text"].is_null());
+        }
+        // The rest of this visit starts from the unused store again.
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(&record, &untouched).unwrap();
+        remove_note_pair(profile);
         let original_note = open_note(first.evidence);
         assert_eq!(original_note["status"], "ready");
         assert!(original_note["text"].is_null());

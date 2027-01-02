@@ -1,7 +1,8 @@
 //! Native lineage for explicitly selected campaign CV reviews.
 use super::{
     Draft, Error, Kind, Operation, Review, Selection, Stored, career_document_db, evidence_digest,
-    history_view, lookup_in, storage_schema, store, valid_id, validate_operation,
+    history_view, lookup_in, saved_contact_details, storage_schema, store, valid_id,
+    validate_operation,
 };
 use crate::contact_details::{self, DocumentDetails};
 use crate::vacancy_assessment::matching::ObservationVersion;
@@ -525,7 +526,7 @@ fn verify_authored_contents(
             &stored.draft,
             stored.draft.contact_details.as_ref(),
         )? != stored.draft
-        || super::docx(&stored.draft)? != stored.bytes
+        || !super::docx_holds(&stored.draft, &stored.bytes)?
         || has_exact_file_claim(db, draft.id, &revision.operation)? != stored.save_attempted
     {
         return Err(Error::StoreUnavailable);
@@ -1419,15 +1420,6 @@ pub(crate) fn stage(root: &Path, input: StageInput) -> Result<OrderSave, Error> 
     })
 }
 
-/// The block which a document prepared now would hold.
-fn saved_contact_details(root: &Path) -> Result<Option<DocumentDetails>, Error> {
-    match contact_details::read(root) {
-        contact_details::Stored::None => Ok(None),
-        contact_details::Stored::Saved { record } => Ok(DocumentDetails::of(&record.details)),
-        contact_details::Stored::Unreadable { .. } => Err(Error::ContactDetailsUnreadable),
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CheckInput {
@@ -1644,6 +1636,13 @@ struct PreparedRevision {
 }
 
 impl PreparedRevision {
+    /// The review digest of this draft over a saved file with this digest.
+    fn review_digest_over(&self, content_digest: &str) -> Result<String, Error> {
+        let draft: Draft =
+            serde_json::from_str(&self.record).map_err(|_| Error::StoreUnavailable)?;
+        key(&(&draft, content_digest))
+    }
+
     fn new(draft: Draft, parent: &Revision) -> Result<Self, Error> {
         let bytes = super::docx(&draft)?;
         let inspected = super::career_documents::inspect(super::filename(&Kind::Cv), bytes.clone())
