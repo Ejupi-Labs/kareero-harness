@@ -1,0 +1,43 @@
+# Build the account test programs once in a run
+
+Most of the hosted time of the Checks workflow goes into building the same Rust program again. Each of the nine applicant account parts built its test program from nothing, which took five to eight of its seven to twenty minutes. The installation of the system packages normally takes under a minute, but it once took eighteen.
+
+Most of that build is the application's own code: its library test program alone takes about four and a half minutes on the hosted Linux computer, and the dependencies about one and a half. A cache of built dependencies would save only the smaller share, so the finished programs are shared instead.
+
+## What is shared
+
+- One job of a run, `applicant-account-programs`, builds the two test programs of the account parts: the ordinary one and the one with protected employer discovery. It checks the list of account cases before it builds, and the exact features of each program afterwards.
+- It hands each program to the later jobs of the same run as an artifact, kept for one day, and states its SHA-256 as an output of the job. The digest does not travel inside the artifact.
+- Each part takes only the program it runs and compares its SHA-256 with that output before it installs it. A missing or different digest fails the part.
+- It builds without debug information, which no account case reads, so the programs are smaller and quicker to build.
+- The build job and the parts run on the same system image name, and the parts install the same system packages as before.
+
+## What is not shared
+
+- Nothing passes from one run to another. There is no cache of dependencies or of build output.
+- Every other job builds for itself: the native tests, the lints, the tests which need their own build, the saved criteria count, the installed applicant package, the ARM64 application and both Windows jobs. A job which builds what people install never takes a program or a cache from elsewhere.
+- Each part keeps [all of its isolation](../follow-companies/contracts/reopen-the-original-applicant.md#run-the-check-in-separate-parts): its own hosted computer, a new account with an empty home, the isolated service and the exact report rules.
+
+## Behavior
+
+- A manual start of the `accounts` part runs the build job and the parts, and needs no other part.
+- The parts run only after the build job succeeded. When it did not, they are skipped and their closing job fails.
+- Each download of system packages in the Checks workflow has a time limit of five minutes and is tried a second time. The installation from the downloaded files is never cut short.
+
+## Acceptance and verification
+
+| Criterion | Verification |
+| --- | --- |
+| Every account part runs the same cases as before. | Compare the case lines of each part in hosted runs before and after. |
+| No test or lint of another job is lost. | Compare the reported tests of each job before and after. |
+| The account list is checked before the build, and each program's features after it. | `python3 -B -m unittest discover -s tests/desktop-distribution -p test_applicant_assessment_check.py` |
+| A part installs only a program with the stated digest. | The same tests, which also run the comparison of the workflow with a right, a wrong and a missing digest. |
+| A failed build fails the applicant check. A manual start of `accounts` works alone. | `python3 -B -m unittest discover -s tools -p 'test_checks_workflow.py'`, and a hosted run of that part alone. |
+| A download which hangs or fails is tried once more, and a second failure fails the job. | `python3 -B -m unittest discover -s tools -p 'test_install_packages.py'` |
+| A run takes less hosted time. | The durations of the jobs in hosted runs before and after. |
+
+## Limits
+
+The parts start later than before, because they wait for the build of both programs. A run therefore saves computer minutes more than waiting time.
+
+A job which is run again by itself takes the program which its run built. Running the whole workflow again builds the programs again.
