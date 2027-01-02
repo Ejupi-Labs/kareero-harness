@@ -39,7 +39,7 @@ const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
 const applicantReviewUnavailable = 'This workspace’s applicant could not be verified.';
 const applicantCheckHeld = applicantReviewUnavailable + ' You can try again, or continue without applicant setup.';
 const applicantReviewHeld = applicantReviewUnavailable + ' You can review the name again, or continue without applicant setup.';
-const applicantUnfinished = 'Kareero started to set up this applicant and cannot confirm the result. It will not start the setup again. You can continue without applicant setup. If you close Kareero and open it again, Career profile may offer Check a previous applicant setup.';
+const applicantUnfinished = 'Kareero started to set up this applicant and cannot confirm the result. It will not start the setup again. You can continue without applicant setup.';
 const writingUnconfirmed = ' Kareero has not confirmed that writing preferences are set up. Writing preferences shows whether they are, and can set them up.';
 /** Said only when the native side is certain that nothing was stored. */
 function applicantNotSetUp(cause: SetupRefusal, reviewed: boolean): string {
@@ -223,7 +223,7 @@ export function createCareerProfile(options: Options) {
         : applicantAttempt?.writingPrepared === false
           ? ' Writing preferences are unavailable. You can continue without them.'
           : applicantAttempt?.writingUnconfirmed ? writingUnconfirmed : '';
-      const opensWriting = !!enrollment?.preparesWriting && applicantAttempt?.phase === 'confirmed' && !!applicantAttempt.restartVerified
+      const opensWriting = !!enrollment?.preparesWriting && applicantAttempt?.phase === 'confirmed'
         && applicantAttempt.writingPrepared !== true && !!options.writingPreferences?.();
       const refusal = applicantRefusal && !applicantAttempt ? applicantNotSetUp(applicantRefusal, !!applicantPresentation) : '';
       const proposal = applicantPresentation ? `
@@ -237,9 +237,8 @@ export function createCareerProfile(options: Options) {
         saving: 'Confirming this applicant…',
         checking: 'Checking applicant setup…',
         pending: 'Applicant setup could not yet be confirmed. Check the original request.',
-        confirmed: applicantAttempt.restartVerified
-          ? 'Applicant confirmed for this workspace.' + writingStatus
-          : 'Applicant confirmed for this workspace. Restart verification is unavailable.',
+        confirmed: 'Applicant confirmed for this workspace.'
+          + (applicantAttempt.restartVerified ? '' : ' Restart verification is unavailable.') + writingStatus,
         held: applicantCheckHeld,
         unfinished: applicantUnfinished,
       }[applicantAttempt.phase] : '';
@@ -514,12 +513,12 @@ export function createCareerProfile(options: Options) {
         : result.status === 'unfinished' && result.reviewId === reviewId ? 'unfinished' : 'pending';
       if (presentation) setupConfirmed = true;
       const verified = result.status === 'confirmed' && result.restartVerified === true;
+      const writingPrepared = verified && presentation && action === 'confirm' && enrollment.preparesWriting
+        ? result.writingPrepared : undefined;
       applicantAttempt = {
-        reviewId, phase, restartVerified: verified,
-        writingPrepared: verified && presentation && action === 'confirm' && enrollment.preparesWriting
-          ? result.writingPrepared : undefined,
-        // A Check never prepares the storage and does not read it.
-        writingUnconfirmed: verified && !!presentation && action === 'check' && !!enrollment.preparesWriting,
+        reviewId, phase, restartVerified: verified, writingPrepared,
+        // Without a report of the preparation, as after every Check, nothing is known about it.
+        writingUnconfirmed: !!presentation && !!enrollment.preparesWriting && writingPrepared === undefined,
         reviewed: phase === 'pending' ? reviewed : undefined,
       };
       render(focusOwned('applicant-enrollment-status', before)

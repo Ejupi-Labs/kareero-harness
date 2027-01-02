@@ -56,6 +56,35 @@ fn refused(result: NamedEnrollmentResult, expected: SetupRefusal) -> bool {
     matches!(result, NamedEnrollmentResult::NotSetUp { cause, .. } if cause == expected)
 }
 
+/// The operation, owner, recovery and applicant references of the proposal.
+fn internal_references(reviews: &ApplicantSetupReviews) -> [[u8; 16]; 4] {
+    let current = reviews.0.lock().unwrap();
+    let intent = &current.proposal.as_ref().unwrap().intent;
+    [
+        intent.original.operation,
+        intent.owner,
+        intent.recovery,
+        intent.original.applicant,
+    ]
+}
+
+/// Every later answer of an owner which another one overtook.
+fn assert_held(reviews: &ApplicantSetupReviews, location: &Path, config: &Path, id: Uuid) {
+    for _ in 0..2 {
+        assert!(matches!(
+            reviews.check_named(config, location, id),
+            NamedEnrollmentResult::Held
+        ));
+        let (result, prepared) = reviews.confirm_named_with_writing(config, location, id);
+        assert!(matches!(result, NamedEnrollmentResult::Held) && prepared.is_none());
+    }
+    assert!(matches!(
+        reviews.first_use_status(config, location),
+        NamedEnrollmentResult::Held
+    ));
+    assert_eq!(original_settlement_counts(config, location), [1, 1, 1, 1]);
+}
+
 /// Nothing is stored and a confirmation of the same review succeeds, with the
 /// same preparation of writing storage as a first one.
 fn assert_confirms(reviews: &ApplicantSetupReviews, location: &Path, config: &Path, id: Uuid) {
@@ -86,6 +115,7 @@ fn a_refused_file_watch_stores_nothing_and_the_same_review_can_be_confirmed() {
     watch_shortage::lift();
     assert!(refused(first, SetupRefusal::WatchLimit) && prepared.is_none());
     assert!(!config.exists());
+    let spent = internal_references(&reviews);
     assert!(refused(
         reviews.check_named(&config, &location, id),
         SetupRefusal::WatchLimit
@@ -106,6 +136,11 @@ fn a_refused_file_watch_stores_nothing_and_the_same_review_can_be_confirmed() {
         assert!(!config.exists());
     }
     assert_confirms(&reviews, &location, &config, id);
+    let used = internal_references(&reviews);
+    assert!(
+        spent.iter().zip(&used).all(|(old, new)| old != new),
+        "a spent internal reference was used again"
+    );
 }
 
 #[test]
@@ -147,9 +182,14 @@ fn a_repeated_confirmation_refuses_another_workspace() {
     let reviewed = location.with_file_name("reviewed-workspace");
     fs::rename(&location, &reviewed).unwrap();
     private_directory(&location);
-    assert!(matches!(
+    // Nothing is busy now, so the cause of the first refusal is not repeated.
+    assert!(refused(
         reviews.confirm_named_with_writing(&config, &location, id).0,
-        NamedEnrollmentResult::NotSetUp { .. }
+        SetupRefusal::Unverified
+    ));
+    assert!(refused(
+        reviews.check_named(&config, &location, id),
+        SetupRefusal::Unverified
     ));
     assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&location).unwrap().count(), 0);
@@ -243,4 +283,42 @@ fn check_confirms_an_unanswered_enrollment_without_preparing_writing_storage() {
         }),
     );
     assert_eq!(found, Some(MissingStorage::NotSetUp));
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_refused_review_claims_nothing_after_another_owner_set_up() {
+    let (location, config) = isolated_application_paths();
+    private_directory(&config);
+    let first = ApplicantSetupReviews::default();
+    let second = ApplicantSetupReviews::default();
+    let (_, id) = begin_for_writing(&first, &location, &config);
+    let (_, other) = begin_for_writing(&second, &location, &config);
+    let busy = hold_lock(&config);
+    assert!(refused(
+        first.confirm_named_with_writing(&config, &location, id).0,
+        SetupRefusal::Busy
+    ));
+    drop(busy);
+    assert_confirms(&second, &location, &config, other);
+    assert_held(&first, &location, &config, id);
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_setup_made_between_admission_and_lock_holds_the_other_review() {
+    let (location, config) = isolated_application_paths();
+    private_directory(&config);
+    let first = ApplicantSetupReviews::default();
+    let second = ApplicantSetupReviews::default();
+    let (_, id) = begin_for_writing(&first, &location, &config);
+    let (_, other) = begin_for_writing(&second, &location, &config);
+    let (result, setup) =
+        first.confirm_named_with_fresh_proof(&config, &location, id, true, |cut| {
+            if cut == Cut::BeforeControlDirectory {
+                assert_confirms(&second, &location, &config, other);
+            }
+        });
+    assert!(matches!(result, NamedEnrollmentResult::Held) && setup.is_none());
+    assert_held(&first, &location, &config, id);
 }

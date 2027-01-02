@@ -523,7 +523,9 @@ ENROLLMENT_ACCOUNT = {
     "applicant_enrollment_review::owner::consent::tests::refused_confirmation::": (
         "a_held_lock_stores_nothing_and_the_review_can_be_confirmed_or_replaced",
         "a_refused_file_watch_stores_nothing_and_the_same_review_can_be_confirmed",
+        "a_refused_review_claims_nothing_after_another_owner_set_up",
         "a_repeated_confirmation_refuses_another_workspace",
+        "a_setup_made_between_admission_and_lock_holds_the_other_review",
         "check_confirms_an_unanswered_enrollment_without_preparing_writing_storage",
         "check_finds_nothing_stored_after_only_the_application_folder_was_made",
         "check_says_unfinished_after_a_refusal_which_followed_the_first_write",

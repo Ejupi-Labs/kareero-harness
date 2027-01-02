@@ -280,6 +280,26 @@ impl SeparateApplicantIntent {
         *self.stored_nothing.lock().ok()? = Some(cause);
         Some(cause)
     }
+
+    /// Whether the returned confirmation wrote nothing and yet a setup is
+    /// stored, which another owner must then have made.
+    fn set_up_elsewhere(&self, config: &Path) -> bool {
+        self.returned_unsettled()
+            && !self.may_have_written.load(Ordering::Acquire)
+            && matches!(enrollment_directory_recorded(config), Ok(true))
+    }
+}
+
+/// Why the confirmation which just ran on this thread was refused, as far as
+/// it is known.
+fn refusal_now() -> SetupRefusal {
+    if short_of_watches() {
+        SetupRefusal::WatchLimit
+    } else if take_lock_contention() {
+        SetupRefusal::Busy
+    } else {
+        SetupRefusal::Unverified
+    }
 }
 
 impl CurrentReview {
@@ -787,6 +807,7 @@ impl ApplicantSetupReviews {
                     // Check can still look at what an unsettled one stored.
                     if (attempt.workspace.is_current(location)
                         || attempt.intent.returned_unsettled())
+                        && !attempt.intent.set_up_elsewhere(config)
                         && attempt
                             .control
                             .as_ref()
@@ -949,7 +970,7 @@ impl ApplicantSetupReviews {
             };
             // A deliberate confirmation of a review which stored nothing.
             if let Some(spent) = current.proposal.as_ref().cloned()
-                && let Some(cause) = spent.intent.stored_nothing()
+                && spent.intent.stored_nothing().is_some()
                 && spent.writing_requested == writing_requested
                 && spent
                     .presentation
@@ -961,13 +982,21 @@ impl ApplicantSetupReviews {
                     .is_some_and(|(reviewed, _)| reviewed == config)
             {
                 forget_watch_shortage();
+                let _ = take_lock_contention();
                 let Some(unused) = spent.unused_again(location, current.generation) else {
-                    let cause = if short_of_watches() {
-                        SetupRefusal::WatchLimit
-                    } else {
-                        cause
-                    };
-                    return (NamedEnrollmentResult::NotSetUp { review_id, cause }, None);
+                    // A check no longer passes, perhaps because a setup is
+                    // stored by now. Only its absence allows `not_set_up`.
+                    let cause = refusal_now();
+                    if let Ok(mut refused_by) = spent.intent.refused_by.lock() {
+                        *refused_by = Some(cause);
+                    }
+                    let result = spent
+                        .intent
+                        .find_nothing_stored(config)
+                        .map_or(NamedEnrollmentResult::Held, |cause| {
+                            NamedEnrollmentResult::NotSetUp { review_id, cause }
+                        });
+                    return (result, None);
                 };
                 current.attempt = None;
                 current.proposal = Some(Arc::new(unused));
@@ -1042,13 +1071,7 @@ impl ApplicantSetupReviews {
         }
         let intent = &proposal.intent;
         if !intent.settled() {
-            let cause = if short_of_watches() {
-                SetupRefusal::WatchLimit
-            } else if take_lock_contention() {
-                SetupRefusal::Busy
-            } else {
-                SetupRefusal::Unverified
-            };
+            let cause = refusal_now();
             if let Ok(mut refused_by) = intent.refused_by.lock() {
                 *refused_by = Some(cause);
             }
@@ -1059,12 +1082,15 @@ impl ApplicantSetupReviews {
         } else {
             // Before the first write the refusal is certain to have stored
             // nothing. After it, only Check says what is there.
-            (!intent.may_have_written.load(Ordering::Acquire))
+            let unwritten = !intent.may_have_written.load(Ordering::Acquire);
+            match unwritten
                 .then(|| intent.find_nothing_stored(config))
                 .flatten()
-                .map_or(NamedEnrollmentResult::Pending { review_id }, |cause| {
-                    NamedEnrollmentResult::NotSetUp { review_id, cause }
-                })
+            {
+                Some(cause) => NamedEnrollmentResult::NotSetUp { review_id, cause },
+                None if intent.set_up_elsewhere(config) => NamedEnrollmentResult::Held,
+                None => NamedEnrollmentResult::Pending { review_id },
+            }
         };
         let still_present = self.0.lock().is_ok_and(|current| {
             current
@@ -1133,19 +1159,18 @@ impl ApplicantSetupReviews {
         }) else {
             return NamedEnrollmentResult::Held;
         };
-        if let Some(cause) = original.intent.stored_nothing() {
-            return NamedEnrollmentResult::NotSetUp { review_id, cause };
-        }
-        if original.intent.returned_unsettled() {
+        // Another owner can have stored a setup since the last look.
+        if original.intent.stored_nothing().is_some() || original.intent.returned_unsettled() {
             // No writer certified anything, so only what is stored can tell.
             if let Some(cause) = original.intent.find_nothing_stored(config) {
                 return NamedEnrollmentResult::NotSetUp { review_id, cause };
             }
-            let stored = matches!(enrollment_directory_recorded(config), Ok(true));
-            return if stored && original.intent.may_have_written.load(Ordering::Acquire) {
-                NamedEnrollmentResult::Unfinished { review_id }
-            } else {
-                NamedEnrollmentResult::Pending { review_id }
+            return match enrollment_directory_recorded(config) {
+                Ok(true) if original.intent.may_have_written.load(Ordering::Acquire) => {
+                    NamedEnrollmentResult::Unfinished { review_id }
+                }
+                Ok(true) => NamedEnrollmentResult::Held,
+                _ => NamedEnrollmentResult::Pending { review_id },
             };
         }
         if !original.workspace.is_current(location) {
