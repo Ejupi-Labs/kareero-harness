@@ -15,7 +15,7 @@ Most of that build is the application's own code: its library test program alone
 ## What is not shared
 
 - Nothing passes from one run to another. There is no cache of dependencies or of build output.
-- Every other job builds for itself: the native tests, the lints, the tests which need their own build, the saved criteria count, the installed applicant package, the ARM64 application and both Windows jobs. A job which builds what people install never takes a program or a cache from elsewhere.
+- Every other job builds for itself: the native tests, the lints, the tests which need their own build, the saved criteria count, the installed applicant package, the ARM64 application and the jobs of the `windows` part which build Rust code, as [the table of parts](../start-one-part-of-checks/spec.md) names that part. A job which builds what people install never takes a program or a cache from elsewhere.
 - Each part keeps [all of its isolation](../follow-companies/contracts/reopen-the-original-applicant.md#run-the-check-in-separate-parts): its own hosted computer, a new account with an empty home, the isolated service and the exact report rules.
 
 ## Behavior
