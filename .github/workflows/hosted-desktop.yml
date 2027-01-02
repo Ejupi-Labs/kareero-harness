@@ -58,10 +58,35 @@ permissions:
   contents: read
 
 jobs:
-  hosted-desktop:
+  historical-windows-files:
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision == '')
+    name: Choose the historical Windows verification
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.choose.outputs.needed }}
+    steps:
+      # The merge of a pull request and its first parent, the base.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Ask whether the pull request changes the verification
+        id: choose
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: |
+          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \
+            .github/workflows/hosted-desktop.yml tests/hosted-desktop >> "$GITHUB_OUTPUT"
+
+  hosted-desktop:
+    needs: historical-windows-files
+    if: >-
+      !cancelled() && needs.historical-windows-files.outputs.needed != 'false' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision == ''))
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
