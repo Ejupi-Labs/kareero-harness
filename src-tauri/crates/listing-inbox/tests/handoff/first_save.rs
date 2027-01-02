@@ -15,6 +15,7 @@ const ROOT: &str = "KAREERO_INBOX_STOP_ROOT";
 const WAY: &str = "KAREERO_INBOX_STOP_WAY";
 const STOP: &str = "KAREERO_INBOX_STOP_STOP";
 const SIGNAL: &str = "KAREERO_INBOX_STOP_SIGNAL";
+const MESSAGE: &str = "KAREERO_INBOX_STOP_MESSAGE";
 const FILE: &str = "browser-listings.sqlite3";
 
 /// Which save the killed process is held in.
@@ -67,7 +68,7 @@ fn first_save_child() {
         "Listing" => pause::arm_stop(FILE, stop, &signal),
         other => panic!("unknown way {other}"),
     }
-    let message = submit(&id(), &id(), listing()).to_string();
+    let message = std::env::var(MESSAGE).unwrap();
     serve_one(
         CHROME,
         CHROME,
@@ -79,7 +80,9 @@ fn first_save_child() {
 }
 
 /// Kill a second process at `stop`. It has given the browser no reply.
-fn kill_a_save(root: &Path, way: Way, stop: Stop) {
+/// Returns the message it was serving.
+fn kill_a_save(root: &Path, way: Way, stop: Stop) -> Value {
+    let message = submit(&id(), &id(), listing());
     let signals = tempdir().unwrap();
     let signal = signals.path().join("paused");
     let module = module_path!().split_once("::").unwrap().1;
@@ -89,6 +92,7 @@ fn kill_a_save(root: &Path, way: Way, stop: Stop) {
         .env(WAY, format!("{way:?}"))
         .env(STOP, stop.name())
         .env(SIGNAL, &signal)
+        .env(MESSAGE, message.to_string())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -101,6 +105,7 @@ fn kill_a_save(root: &Path, way: Way, stop: Stop) {
     child.wait().unwrap();
     assert!(reached, "{way:?} was not held at {stop:?}");
     assert_eq!(fs::read(signals.path().join("reply")).unwrap(), b"");
+    message
 }
 
 /// Every file under the inbox's name with its bytes.
@@ -170,12 +175,31 @@ fn the_next_listing_ends_a_stopped_save_of_the_first_one_without_a_start() {
 }
 
 #[test]
+fn a_check_after_each_stopped_save_records_that_send_and_refuses_its_late_copy() {
+    for (way, stop) in stops() {
+        let at = format!("{way:?} at {stop:?}");
+        let dir = tempdir().unwrap();
+        let sent = kill_a_save(dir.path(), way, stop);
+        let operation = sent["operationId"].as_str().unwrap();
+        // No start ends the leftover first: the check does.
+        let checked = run(&Inbox::new(dir.path()), &status(operation, DIGEST));
+        let grant = not_saved(&checked, &at);
+        let late = run(&Inbox::new(dir.path()), &sent);
+        assert_eq!(late.outcome, Outcome::Unavailable, "{at}");
+        assert!(Inbox::new(dir.path()).pending() == Ok(None), "{at}: saved");
+        let retry = submit(operation, &grant, listing());
+        let saved = run(&Inbox::new(dir.path()), &retry);
+        assert_eq!(saved.outcome, Outcome::Committed, "{at}");
+    }
+}
+
+#[test]
 fn an_empty_file_made_by_hand_is_an_empty_inbox() {
     let dir = tempdir().unwrap();
     private_file(&dir.path().join(FILE), b"");
     let asked = run(&Inbox::new(dir.path()), &status(&id(), DIGEST));
-    assert_eq!(asked.outcome, Outcome::Unavailable);
-    assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), b"");
+    not_saved(&asked, "empty file");
+    assert!(!fs::read(dir.path().join(FILE)).unwrap().is_empty());
     is_empty_and_takes_a_listing(dir.path(), "empty file");
 }
 

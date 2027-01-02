@@ -174,6 +174,7 @@ fn framed_firefox_call_requires_both_mozilla_arguments_and_the_exact_registered_
     }
     let reply = decode(run(&[manifest.as_os_str(), OsStr::new(addon)]));
     assert_eq!(reply["operationId"], request["operationId"]);
-    assert_eq!(reply["outcome"], "UNAVAILABLE");
-    assert_eq!(reply["currentSlot"]["state"], "UNKNOWN");
+    assert_eq!(reply["outcome"], "VERIFIED_EMPTY_NOT_COMMITTED");
+    assert_eq!(reply["currentSlot"]["state"], "EMPTY");
+    assert!(app.join("browser-listings.sqlite3").exists());
 }

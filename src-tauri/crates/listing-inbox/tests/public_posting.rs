@@ -135,6 +135,14 @@ fn assert_unavailable_without_grant(reply: &Value) {
     assert!(reply.get("retryExchangeId").is_none());
 }
 
+fn assert_not_saved(reply: &Value) {
+    assert_eq!(reply["outcome"], "VERIFIED_EMPTY_NOT_COMMITTED");
+    assert_eq!(reply["currentSlot"]["state"], "EMPTY");
+    assert!(reply["retryExchangeId"].is_string());
+    assert!(reply.get("commitReceiptId").is_none());
+    assert!(reply.get("committedExchangeId").is_none());
+}
+
 #[test]
 fn linked_expired_observations_recover_the_original_receipt_and_report_the_current_slot() {
     for payload in [odoo(), lever()] {
@@ -235,7 +243,7 @@ fn linked_expired_observations_recover_the_original_receipt_and_report_the_curre
 }
 
 #[test]
-fn old_status_does_not_grant_retries_or_recover_unrelated_or_inconsistent_history() {
+fn an_old_status_certifies_unsaved_attempts_and_recovers_only_consistent_history() {
     for payload in [odoo(), lever()] {
         let profile = tempdir().unwrap();
         let path = profile.path();
@@ -265,11 +273,16 @@ fn old_status_does_not_grant_retries_or_recover_unrelated_or_inconsistent_histor
         db.execute("UPDATE operations SET first_seen=0", [])
             .unwrap();
 
+        // Another browser's question about the same number is a different attempt.
+        for (origin, asked) in [
+            (CHROME, blocked_operation.clone()),
+            (CHROME, id()),
+            (OTHER, operation.clone()),
+        ] {
+            assert_not_saved(&receive(&inbox, origin, &check(&asked, &digest)));
+        }
         for reply in [
-            receive(&inbox, CHROME, &check(&blocked_operation, &digest)),
             receive(&inbox, CHROME, &blocked),
-            receive(&inbox, CHROME, &check(&id(), &digest)),
-            receive(&inbox, OTHER, &check(&operation, &digest)),
             receive(&inbox, CHROME, &check(&operation, &"0".repeat(64))),
         ] {
             assert_unavailable_without_grant(&reply);
@@ -280,7 +293,13 @@ fn old_status_does_not_grant_retries_or_recover_unrelated_or_inconsistent_histor
             params![i64::MAX, operation],
         )
         .unwrap();
-        assert_unavailable_without_grant(&receive(&inbox, CHROME, &check(&operation, &digest)));
+        // The clock now stands before the save of this linked listing.
+        let early = receive(&inbox, CHROME, &check(&operation, &digest));
+        assert_eq!(early["outcome"], "RECORDED_FOR_THIS_SEND");
+        assert_eq!(early["commitReceiptId"], saved["commitReceiptId"]);
+        assert_eq!(early["committedExchangeId"], exchange);
+        assert_eq!(early["currentSlot"]["state"], "EMPTY");
+        assert!(early.get("retryExchangeId").is_none());
         db.execute(
             "UPDATE operations SET first_seen=0 WHERE operation=?1",
             [&operation],
@@ -812,8 +831,15 @@ fn failed_first_public_commit_rolls_back_version_and_every_new_record() {
         old_observation
     );
     let unknown = receive(&Inbox::new(path), CHROME, &check(&operation, LEVER_DIGEST));
-    assert_eq!(unknown["outcome"], "UNAVAILABLE");
-    assert!(unknown.get("retryExchangeId").is_none());
+    assert_not_saved(&unknown);
+    // The check adds its own record and two exchanges and changes nothing else.
+    let after = (before_counts.0 + 1, before_counts.1, before_counts.2 + 2);
+    assert_eq!(row_counts(path), after);
+    assert_eq!(version(path), 1);
+    assert_eq!(
+        Inbox::new(path).for_goal(&old_goal).unwrap(),
+        old_observation
+    );
     let original = receive(
         &Inbox::new(path),
         CHROME,

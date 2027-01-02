@@ -307,16 +307,14 @@ impl Inbox {
     }
 
     fn process(&self, origin: &str, request: &Request) -> Result<Response, InboxError> {
-        if request.payload.is_none() && !self.is_saved()? {
-            return Ok(request.reply(Outcome::Unavailable));
-        }
-        let mut conn = self.open(request.payload.is_some())?;
+        // A check records before it answers, so it creates the inbox too.
+        let mut conn = self.open(true)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(admission_error)?;
         let now = OffsetDateTime::now_utc();
         let version = validate_snapshot(&tx)?;
-        let op = tx
+        let mut op = tx
             .query_row(
                 "SELECT digest,first_seen,retry_exchange,committed_exchange,receipt
             FROM operations WHERE origin=?1 AND operation=?2",
@@ -372,6 +370,34 @@ impl Inbox {
             }
             _ => return Ok(request.reply(Outcome::Unavailable)),
         }
+        // A check of a send which the inbox does not know, or knows as unsaved
+        // and outside its 24 hours, records it now. Without a current grant a
+        // late copy of that send is then refused, so "not saved" stays true.
+        let outside_its_day = |first_seen: i64| {
+            !(0..86400).contains(&now.unix_timestamp().saturating_sub(first_seen))
+        };
+        if request.payload.is_none()
+            && op
+                .as_ref()
+                .is_none_or(|o| o.commit.is_none() && outside_its_day(o.first_seen))
+        {
+            tx.execute(
+                "INSERT INTO operations(origin,operation,digest,first_seen) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(origin,operation) DO UPDATE SET first_seen=excluded.first_seen",
+                params![
+                    origin,
+                    request.operation,
+                    request.digest,
+                    now.unix_timestamp()
+                ],
+            )?;
+            op = Some(Operation {
+                digest: request.digest.clone(),
+                first_seen: now.unix_timestamp(),
+                grant: None,
+                commit: None,
+            });
+        }
         let occupied = waiting(&tx)?.map(|(owner, _)| owner);
 
         let matched = occupied.as_ref().is_some_and(|s| {
@@ -385,10 +411,7 @@ impl Inbox {
         } else {
             Outcome::OccupiedDifferent
         };
-        let age = op
-            .as_ref()
-            .map(|o| now.unix_timestamp().saturating_sub(o.first_seen));
-        let expired = age.is_some_and(|seconds| !(0..86400).contains(&seconds));
+        let expired = op.as_ref().is_some_and(|o| outside_its_day(o.first_seen));
         // A SUBMIT refused for its age writes nothing. Returning rolls the
         // exchange back, so the retry grant is not left pointing at a used one,
         // which the next check of the whole inbox would refuse.
@@ -398,7 +421,7 @@ impl Inbox {
         // A later status may recover an exact commit whose observation is still linked.
         let linked_status = if request.payload.is_none()
             && !matched
-            && age.is_some_and(|seconds| seconds >= 86400)
+            && expired
             && let Some((_, receipt)) = op.as_ref().and_then(|o| o.commit.as_ref())
         {
             let goal: Option<String> = tx.query_row(
@@ -453,10 +476,6 @@ impl Inbox {
                 reply.committed_exchange_id = Some(request.exchange.clone());
                 reply
             }
-        } else if op.is_none() {
-            // The original exchange was never observed here; a delayed SUBMIT may
-            // still arrive. A fresh empty-slot read alone cannot establish settlement.
-            request.reply(Outcome::Unavailable)
         } else if occupied.is_some() {
             tx.execute(
                 "UPDATE operations SET retry_exchange=NULL WHERE origin=?1 AND operation=?2",

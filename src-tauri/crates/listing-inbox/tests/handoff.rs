@@ -46,6 +46,32 @@ fn run(inbox: &Inbox, v: &Value) -> Response {
 fn frame(bytes: &[u8]) -> Vec<u8> {
     [(bytes.len() as u32).to_ne_bytes().as_slice(), bytes].concat()
 }
+/// A check which answers that the send was not saved. Returns its retry number.
+fn not_saved(reply: &Response, at: &str) -> String {
+    assert_eq!(reply.outcome, Outcome::VerifiedEmptyNotCommitted, "{at}");
+    assert!(reply.commit_receipt_id.is_none(), "{at}");
+    assert!(reply.committed_exchange_id.is_none(), "{at}");
+    let slot = reply.current_slot.as_ref().unwrap().state;
+    assert_eq!(slot, SlotState::Empty, "{at}");
+    reply.retry_exchange_id.clone().unwrap()
+}
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+/// Date the record of `operation` to `first_seen`.
+fn date_record(directory: &std::path::Path, operation: &str, first_seen: i64) {
+    let changed = Connection::open(directory.join("browser-listings.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE operations SET first_seen=?1 WHERE operation=?2",
+            rusqlite::params![first_seen, operation],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
 
 #[test]
 fn canonical_fixture_matches_the_independent_browser_digest_and_keeps_nulls() {
@@ -186,13 +212,16 @@ fn a_firefox_receipt_survives_assignment_without_becoming_a_chromium_receipt() {
     assert_eq!(inbox.for_goal(&goal).unwrap().len(), 1);
 }
 #[test]
-fn unobserved_status_cannot_certify_noncommit_and_an_expired_record_cannot_retry() {
+fn a_check_records_an_unseen_or_old_unsaved_attempt_and_refuses_its_late_send() {
     let dir = tempdir().unwrap();
     let inbox = Inbox::new(dir.path());
-    let unchecked = run(&inbox, &status(&id(), DIGEST));
-    assert_eq!(unchecked.outcome, Outcome::Unavailable);
-    assert_eq!(unchecked.current_slot.unwrap().state, SlotState::Unknown);
-    assert!(unchecked.retry_exchange_id.is_none());
+    let unseen = id();
+    not_saved(&run(&inbox, &status(&unseen, DIGEST)), "unseen");
+    assert_eq!(
+        run(&inbox, &submit(&unseen, &id(), listing())).outcome,
+        Outcome::Unavailable
+    );
+    assert!(inbox.pending().unwrap().is_none());
     let first = id();
     let second = id();
     let saved = run(&inbox, &submit(&first, &id(), listing()));
@@ -218,10 +247,144 @@ fn unobserved_status_cannot_certify_noncommit_and_an_expired_record_cannot_retry
     assert_eq!(linked.committed_exchange_id, saved.committed_exchange_id);
     assert_eq!(linked.current_slot.unwrap().state, SlotState::Empty);
     assert!(linked.retry_exchange_id.is_none());
-    let uncommitted = run(&inbox, &status(&second, DIGEST));
-    assert_eq!(uncommitted.outcome, Outcome::Unavailable);
-    assert!(uncommitted.commit_receipt_id.is_none());
-    assert!(uncommitted.retry_exchange_id.is_none());
+    let grant = not_saved(&run(&inbox, &status(&second, DIGEST)), "old and unsaved");
+    assert_eq!(
+        run(&inbox, &submit(&second, &grant, listing())).outcome,
+        Outcome::Committed
+    );
+}
+#[test]
+fn a_checked_send_which_arrives_late_is_refused_whatever_the_inbox_held() {
+    for held in [
+        "no folder",
+        "empty file",
+        "empty inbox",
+        "another listing",
+        "the same listing",
+    ] {
+        let home = tempdir().unwrap();
+        let path = home.path().join("data");
+        let inbox = Inbox::new(&path);
+        let file = path.join("browser-listings.sqlite3");
+        let waiting = id();
+        let mut receipt = None;
+        if held != "no folder" {
+            std::fs::create_dir(&path).unwrap();
+        }
+        if held == "empty file" {
+            std::fs::write(&file, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        if ["empty inbox", "another listing", "the same listing"].contains(&held) {
+            let mut other = listing();
+            if held != "the same listing" {
+                other["title"] = "Synthetic other listing".into();
+            }
+            let digest = serde_json::from_value::<Listing>(other.clone())
+                .unwrap()
+                .digest()
+                .unwrap();
+            let saved = run(&inbox, &submit(&waiting, &id(), other));
+            assert_eq!(saved.outcome, Outcome::Committed, "{held}");
+            receipt = Some((saved.commit_receipt_id.unwrap(), digest));
+        }
+        if held == "empty inbox" {
+            let (receipt, digest) = receipt.take().unwrap();
+            inbox.assign(&receipt, &waiting, &digest, &id()).unwrap();
+        }
+
+        let operation = id();
+        let late = submit(&operation, &id(), listing());
+        let checked = run(&inbox, &status(&operation, DIGEST));
+        if let Some((receipt, digest)) = receipt {
+            let expected = if held == "the same listing" {
+                Outcome::IdenticalAlreadyWaiting
+            } else {
+                Outcome::OccupiedDifferent
+            };
+            assert_eq!(checked.outcome, expected, "{held}");
+            assert!(checked.commit_receipt_id.is_none(), "{held}");
+            assert!(checked.retry_exchange_id.is_none(), "{held}");
+            let slot = checked.current_slot.unwrap().state;
+            assert_eq!(slot, SlotState::Other, "{held}");
+            inbox.assign(&receipt, &waiting, &digest, &id()).unwrap();
+        } else {
+            not_saved(&checked, held);
+        }
+        for _ in 0..2 {
+            assert_eq!(run(&inbox, &late).outcome, Outcome::Unavailable, "{held}");
+        }
+        assert!(inbox.pending().unwrap().is_none(), "{held}");
+        let grant = not_saved(&run(&inbox, &status(&operation, DIGEST)), held);
+        assert_eq!(
+            run(&inbox, &submit(&operation, &grant, listing())).outcome,
+            Outcome::Committed,
+            "{held}"
+        );
+    }
+}
+#[test]
+fn a_check_settles_an_unsaved_attempt_again_after_a_day_or_a_clock_change() {
+    // Checked 25 hours ago, and with a clock which has since been set back.
+    for age in [25 * 3600, -3600] {
+        let dir = tempdir().unwrap();
+        let inbox = Inbox::new(dir.path());
+        let operation = id();
+        let grant = not_saved(&run(&inbox, &status(&operation, DIGEST)), "first check");
+        date_record(dir.path(), &operation, now() - age);
+        let before = now();
+        let again = not_saved(&run(&inbox, &status(&operation, DIGEST)), "later check");
+        assert_ne!(again, grant, "{age}");
+        let dated: i64 = Connection::open(dir.path().join("browser-listings.sqlite3"))
+            .unwrap()
+            .query_row("SELECT first_seen FROM operations", [], |row| row.get(0))
+            .unwrap();
+        assert!((before..=now()).contains(&dated), "{age}");
+        assert_eq!(
+            run(&inbox, &submit(&operation, &grant, listing())).outcome,
+            Outcome::Unavailable,
+            "{age}"
+        );
+        assert_eq!(
+            run(&inbox, &submit(&operation, &again, listing())).outcome,
+            Outcome::Committed,
+            "{age}"
+        );
+    }
+}
+#[test]
+fn a_clock_set_back_between_check_and_retry_needs_one_more_check_and_saves_once() {
+    let dir = tempdir().unwrap();
+    let inbox = Inbox::new(dir.path());
+    let operation = id();
+    let grant = not_saved(&run(&inbox, &status(&operation, DIGEST)), "first check");
+    date_record(dir.path(), &operation, now() + 3600);
+    assert_eq!(
+        run(&inbox, &submit(&operation, &grant, listing())).outcome,
+        Outcome::Unavailable
+    );
+    let grant = not_saved(&run(&inbox, &status(&operation, DIGEST)), "second check");
+    let retry = submit(&operation, &grant, listing());
+    assert_eq!(run(&inbox, &retry).outcome, Outcome::Committed);
+    assert_eq!(run(&inbox, &retry).outcome, Outcome::RecordedForThisSend);
+    let saved = inbox.pending().unwrap().unwrap();
+    let goal = id();
+    inbox
+        .assign(&saved.commit_receipt_id, &operation, DIGEST, &goal)
+        .unwrap();
+    assert_eq!(inbox.for_goal(&goal).unwrap().len(), 1);
+    // The clock now stands before the save of a linked listing.
+    date_record(dir.path(), &operation, now() + 3600);
+    let checked = run(&inbox, &status(&operation, DIGEST));
+    assert_eq!(checked.outcome, Outcome::RecordedForThisSend);
+    assert_eq!(
+        checked.commit_receipt_id.as_deref(),
+        Some(saved.commit_receipt_id.as_str())
+    );
 }
 #[test]
 fn a_retry_refused_for_its_age_writes_nothing_and_leaves_the_inbox_usable() {
@@ -422,10 +585,6 @@ fn desktop_reads_leave_an_absent_store_absent_and_reject_orphaned_or_invalid_dat
     let inbox = Inbox::new(&directory);
     assert!(inbox.pending().unwrap().is_none());
     assert!(inbox.for_goal(&id()).unwrap().is_empty());
-    assert_eq!(
-        run(&inbox, &status(&id(), DIGEST)).outcome,
-        Outcome::Unavailable
-    );
     assert!(!directory.exists());
     std::fs::create_dir(&directory).unwrap();
     let path = directory.join("browser-listings.sqlite3");
@@ -539,7 +698,7 @@ fn read_status_and_assignment_leave_a_sidecar_free_wal_store_untouched() {
 }
 
 #[test]
-fn assigning_or_checking_does_not_initialize_an_existing_empty_file() {
+fn assigning_leaves_an_empty_file_and_a_check_fills_it_but_not_a_foreign_one() {
     let profile = tempdir().unwrap();
     let file = profile.path().join("browser-listings.sqlite3");
     std::fs::write(&file, b"").unwrap();
@@ -551,10 +710,9 @@ fn assigning_or_checking_does_not_initialize_an_existing_empty_file() {
     let inbox = Inbox::new(profile.path());
     assert!(inbox.assign(&id(), &id(), DIGEST, &id()).is_err());
     assert!(std::fs::read(&file).unwrap().is_empty());
-    let checked = run(&inbox, &status(&id(), DIGEST));
-    assert_eq!(checked.outcome, Outcome::Unavailable);
-    assert_eq!(checked.current_slot.unwrap().state, SlotState::Unknown);
-    assert!(std::fs::read(&file).unwrap().is_empty());
+    not_saved(&run(&inbox, &status(&id(), DIGEST)), "empty file");
+    assert!(!std::fs::read(&file).unwrap().is_empty());
+    assert!(inbox.pending().unwrap().is_none());
     std::fs::write(&file, b"x").unwrap();
     assert!(inbox.pending().is_err());
     assert!(inbox.assign(&id(), &id(), DIGEST, &id()).is_err());
