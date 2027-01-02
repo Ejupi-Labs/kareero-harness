@@ -9,7 +9,7 @@ use crate::goal_agent::{
     types::MailExpiryClosure,
 };
 use crate::{
-    campaign::matching,
+    campaign::{RouteRequest, matching, source_check::Reread},
     campaign_document_packet::{self, Member, Role},
     vacancy_assessment::{
         EvidenceSource,
@@ -20,6 +20,7 @@ use crate::{
 use provider_connections::gmail_handoff::HandoffClock;
 use std::{
     collections::BTreeMap,
+    future::Future,
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
@@ -245,7 +246,11 @@ fn select_ready(
         if gmail_candidates::current(root, class, at).is_err() || !connected(&mandate) {
             return None;
         }
-        match gmail_candidates::next(root, class, mandate.cursor) {
+        // One which came back is served before the next new vacancy.
+        match returned(root, &mandate, at).map_or_else(
+            || gmail_candidates::next(root, class, mandate.cursor),
+            |vacancy| Ok(Some(vacancy)),
+        ) {
             Ok(Some((cursor, assessment_id))) => Some(Ready {
                 mandate,
                 cursor,
@@ -291,14 +296,13 @@ fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) 
         .max()
         .unwrap_or_default();
     outcome["pollOrder"] = json!(order.checked_add(1).ok_or_else(unavailable)?);
-    // The count of vacancies passed by for their record outlives the later checks.
-    if outcome.get(PASSED_UNREAD).is_none()
-        && let Some(passed) = mandate
-            .last_check
-            .as_ref()
-            .and_then(|check| check.get(PASSED_UNREAD))
-    {
-        outcome[PASSED_UNREAD] = passed.clone();
+    // What the approval passed by outlives the later checks.
+    for key in [PASSED_UNREAD, SET_ASIDE] {
+        if outcome.get(key).is_none()
+            && let Some(kept) = mandate.last_check.as_ref().and_then(|check| check.get(key))
+        {
+            outcome[key] = kept.clone();
+        }
     }
     mandate.last_check = Some(outcome);
     save(tx, mandate)
@@ -310,6 +314,68 @@ const VACANCY_UNREADABLE: &str = "vacancy_unreadable";
 const VACANCY_TRIES: u64 = 5;
 /// Where the last-check receipt counts the vacancies passed by for their record.
 const PASSED_UNREAD: &str = "passedUnreadable";
+
+/// Where the last-check receipt keeps the vacancies which were passed by for a
+/// changed or closed posting, and which a later check can bring back.
+const SET_ASIDE: &str = "setAside";
+/// The reason of a check which could not read an old posting again.
+const VACANCY_UNREACHABLE: &str = "vacancy_unreachable";
+/// The posting of a vacancy needs a recent read before it is sent from.
+const CHECK_NEEDED: &str = "vacancy_check_needed";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAside {
+    assessment_id: Uuid,
+    /// The place of the vacancy among the saved records.
+    cursor: i64,
+    title: String,
+    employer: String,
+    reason: String,
+    at: i64,
+}
+
+/// The vacancies an approval can come back to. An entry which cannot be read is
+/// none.
+fn set_aside(mandate: &Mandate) -> Vec<SetAside> {
+    mandate
+        .last_check
+        .as_ref()
+        .and_then(|check| check[SET_ASIDE].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| SetAside::deserialize(entry).ok())
+        .collect()
+}
+
+/// Replace what is kept for one vacancy, keeping the latest entries.
+fn keep_set_aside(mandate: &mut Mandate, assessment_id: Uuid, entry: Option<SetAside>) {
+    let mut kept = set_aside(mandate);
+    let before = kept.len();
+    kept.retain(|other| other.assessment_id != assessment_id);
+    if kept.len() == before && entry.is_none() {
+        return;
+    }
+    kept.extend(entry);
+    let extra = kept.len().saturating_sub(PASSED_BY_KEPT);
+    kept.drain(..extra);
+    let check = mandate.last_check.get_or_insert_with(|| json!({}));
+    if !check.is_object() {
+        *check = json!({});
+    }
+    check[SET_ASIDE] = json!(kept);
+}
+
+/// The first vacancy passed by whose posting a later check found unchanged.
+fn returned(root: &Path, mandate: &Mandate, at: i64) -> Option<(i64, Uuid)> {
+    let campaign = mandate.review.class.campaign_id;
+    set_aside(mandate).into_iter().find_map(|entry| {
+        let status =
+            campaign::source_check::status(root, campaign, entry.assessment_id, at).ok()?;
+        (status.found == Some(campaign::source_check::Found::Unchanged))
+            .then_some((entry.cursor, entry.assessment_id))
+    })
+}
 
 /// The troubles which pass or which only the person ends. Each is looked at again
 /// after a minute; every other failure waits longer each time.
@@ -359,6 +425,14 @@ fn hold_failed(
         .unwrap_or(0)
         .saturating_add(1);
     let passed_by = vacancy.filter(|_| reason == VACANCY_UNREADABLE && failures >= VACANCY_TRIES);
+    // Named, so that the person can check the same posting.
+    if reason == VACANCY_UNREACHABLE
+        && let Some((_, assessment_id)) = vacancy
+        && let Ok(Some(posting)) =
+            gmail_candidates::assessed_posting(root, &selected.review.class, assessment_id)
+    {
+        outcome["title"] = json!(posting.title);
+    }
     // Neither of these two waits for anything at the vacancy.
     let waits = passed_by.is_none() && !matches!(reason, "campaign_changed" | "mandate_expired");
     if waits {
@@ -371,14 +445,15 @@ fn hold_failed(
             return Ok(());
         }
         let mut outcome = outcome.clone();
-        if let Some((cursor, _)) = passed_by {
+        if let Some((cursor, assessment_id)) = passed_by {
             let passed = active
                 .last_check
                 .as_ref()
                 .and_then(|check| check[PASSED_UNREAD].as_u64())
                 .unwrap_or(0);
             outcome[PASSED_UNREAD] = json!(passed.saturating_add(1));
-            active.cursor = cursor;
+            active.cursor = active.cursor.max(cursor);
+            keep_set_aside(&mut active, assessment_id, None);
             active.next_at = at + 60;
         } else {
             active.next_at = at + hold_delay(reason, failures);
@@ -410,13 +485,16 @@ fn end_hold_without_vacancy(root: &Path, selected: &Mandate, at: i64) -> Result<
 const PASSED_BY_KEPT: usize = 20;
 
 impl Mandate {
-    fn pass_by(&mut self, job: &AttemptSnapshot, reason: &str, exclusion: Option<String>, at: i64) {
+    fn pass_by(
+        &mut self,
+        (title, employer): (&str, &str),
+        reason: &str,
+        exclusion: Option<String>,
+        at: i64,
+    ) {
         self.passed_by.push(PassedBy {
-            title: job.title.clone(),
-            employer: job
-                .organization
-                .clone()
-                .unwrap_or_else(|| job.official_identity.tenant.clone()),
+            title: title.into(),
+            employer: employer.into(),
             reason: reason.into(),
             exclusion,
             at,
@@ -577,7 +655,8 @@ impl Ready {
     ) -> ClaimResult {
         let outcome =
             json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
-        mandate.cursor = self.cursor;
+        mandate.cursor = mandate.cursor.max(self.cursor);
+        keep_set_aside(mandate, self.assessment_id, None);
         record_turn(tx, mandate, outcome.clone())?;
         Ok(Admission {
             outcome,
@@ -603,6 +682,159 @@ impl Ready {
         })
     }
 
+    /// What a saved check found against a vacancy which this approval would
+    /// otherwise serve.
+    fn withdrawn(&self, root: &Path, at: i64) -> Option<(&'static str, OfficialObservation)> {
+        let review = &self.mandate.review;
+        let class = &review.class;
+        let status =
+            campaign::source_check::status(root, class.campaign_id, self.assessment_id, at).ok()?;
+        let reason = match status.found? {
+            campaign::source_check::Found::Changed => "vacancy_changed",
+            campaign::source_check::Found::Closed => "vacancy_closed",
+            campaign::source_check::Found::Unchanged => return None,
+        };
+        // A newer read took its place, and that one is served by its own record.
+        if status.replaced {
+            return None;
+        }
+        let posting =
+            gmail_candidates::assessed_posting(root, class, self.assessment_id).ok()??;
+        let mailbox = &posting.application_email.as_ref()?.mailbox;
+        let within_approval = match &review.draft.future_employers {
+            Some(scope) => {
+                posting.observed_at > self.mandate.authorized_at
+                    && (scope.domains.is_empty()
+                        || mailbox.rsplit_once('@').is_some_and(|(_, domain)| {
+                            scope.domains.iter().any(|allowed| allowed == domain)
+                        }))
+            }
+            None => {
+                posting.identity.tenant == review.draft.tenant && *mailbox == review.draft.mailbox
+            }
+        };
+        within_approval.then_some((reason, posting))
+    }
+
+    /// Pass by a vacancy whose posting changed or closed, naming an excluded
+    /// employer before that.
+    fn pass_by_withdrawn(
+        &self,
+        root: &Path,
+        tx: &Transaction<'_>,
+        mandate: &mut Mandate,
+        at: i64,
+    ) -> Result<Option<Admission>> {
+        let Some((reason, posting)) = self.withdrawn(root, at) else {
+            return Ok(None);
+        };
+        gmail_candidates::current(root, &self.mandate.review.class, at)
+            .map_err(|_| AgentError::new("campaign_changed"))?;
+        let employer = posting
+            .organization
+            .clone()
+            .unwrap_or_else(|| posting.identity.tenant.clone());
+        let goal = self.mandate.review.class.goal_id.to_string();
+        let stopped = employer_exclusions::stopped_posting(
+            root,
+            tx,
+            &goal,
+            &posting,
+            self.contact(&posting),
+        )?;
+        if let Some((code, exclusion)) = stopped {
+            return match code {
+                employer_exclusions::NEEDS_DOMAINS | employer_exclusions::UNREADABLE => {
+                    self.wait(tx, mandate, code, at).map(Some)
+                }
+                _ => {
+                    mandate.pass_by((&posting.title, &employer), code, exclusion, at);
+                    self.hold(tx, mandate, code, at).map(Some)
+                }
+            };
+        }
+        let outcome =
+            json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
+        mandate.cursor = mandate.cursor.max(self.cursor);
+        keep_set_aside(
+            mandate,
+            self.assessment_id,
+            Some(SetAside {
+                assessment_id: self.assessment_id,
+                cursor: self.cursor,
+                title: posting.title,
+                employer,
+                reason: reason.into(),
+                at,
+            }),
+        );
+        record_turn(tx, mandate, outcome.clone())?;
+        Ok(Some(Admission {
+            outcome,
+            delivery: None,
+        }))
+    }
+
+    fn contact<'a>(&self, posting: &'a OfficialObservation) -> Contact<'a> {
+        Contact {
+            recipient: posting
+                .application_email
+                .as_ref()
+                .map(|email| email.mailbox.as_str()),
+            mode: Mode::Automatic {
+                any_domain: self
+                    .mandate
+                    .review
+                    .draft
+                    .future_employers
+                    .as_ref()
+                    .is_some_and(|policy| policy.domains.is_empty()),
+            },
+        }
+    }
+
+    /// Read the posting of a vacancy once when this approval would send for it and
+    /// the last read is older than a reviewed send allows.
+    async fn read_again_if_old<F: Future<Output = Reread>>(
+        &self,
+        root: &Path,
+        clock: &impl Fn() -> i64,
+        read: impl FnOnce(RouteRequest) -> F,
+    ) -> Result<()> {
+        let class = &self.mandate.review.class;
+        let at = clock();
+        let old =
+            campaign::source_check::send_hold(root, class.campaign_id, self.assessment_id, at);
+        if !matches!(old, Ok(Some(CHECK_NEEDED))) {
+            return Ok(());
+        }
+        // One which the approval does not serve anyway is not read.
+        let Ok((_, source)) = self.source(root, at) else {
+            return Ok(());
+        };
+        let goal = class.goal_id.to_string();
+        let passed_over = Store::new(root).read_history(|db| {
+            if self.mandate.review.draft.future_employers.is_some()
+                && self.has_specific_approval(db, &source)?
+            {
+                return Ok(true);
+            }
+            let contact = self.contact(&source);
+            Ok(employer_exclusions::stopped_posting(root, db, &goal, &source, contact)?.is_some())
+        })?;
+        if passed_over != Some(false) {
+            return Ok(());
+        }
+        let answer =
+            campaign::source_check::check(root, class.campaign_id, self.assessment_id, clock, read)
+                .await
+                .map_err(|_| unavailable())?;
+        match answer["result"].as_str() {
+            Some("unchanged" | "changed" | "closed") => Ok(()),
+            _ => Err(AgentError::new(VACANCY_UNREACHABLE)),
+        }
+    }
+
     fn claim(
         &self,
         root: &Path,
@@ -624,6 +856,9 @@ impl Ready {
                             outcome: json!({"status":"mandate_changed"}),
                             delivery: None,
                         });
+                    }
+                    if let Some(passed) = self.pass_by_withdrawn(root, tx, &mut active, at)? {
+                        return Ok(passed);
                     }
                     let payload = match self.check(root, tx, at) {
                         Ok(payload) => payload,
@@ -717,7 +952,11 @@ impl Ready {
                                     &payload.source,
                                     Some(&job.recipient),
                                 );
-                                active.pass_by(job, error.code, exclusion, at);
+                                let employer = job
+                                    .organization
+                                    .as_deref()
+                                    .unwrap_or(&job.official_identity.tenant);
+                                active.pass_by((&job.title, employer), error.code, exclusion, at);
                             }
                             return self.hold(tx, &mut active, error.code, at);
                         }
@@ -732,6 +971,18 @@ impl Ready {
                         }
                         Err(error) => return Err(error),
                     };
+                    // Asked in the save which claims. An excluded employer was
+                    // named above; what fails here saves nothing of the claim.
+                    match campaign::source_check::send_hold(
+                        root,
+                        active.review.class.campaign_id,
+                        self.assessment_id,
+                        at,
+                    ) {
+                        Ok(None) => (),
+                        Ok(Some(_)) => return Err(AgentError::new(CHECK_NEEDED)),
+                        Err(_) => return Err(unavailable()),
+                    }
                     *materials = payload.material_claim;
                     let envelope = Envelope {
                         account,
@@ -780,7 +1031,8 @@ impl Ready {
                     }
                     active.used += 1;
                     active.next_at = at + i64::from(draft.interval_minutes) * 60;
-                    active.cursor = self.cursor;
+                    active.cursor = active.cursor.max(self.cursor);
+                    keep_set_aside(&mut active, self.assessment_id, None);
                     record_turn(
                         tx,
                         &mut active,
@@ -902,10 +1154,24 @@ fn settle_in(
     Ok(json!({"status":record.status,"attempt":record}))
 }
 
+/// A turn for a vacancy whose last read is recent, which reads nothing.
+#[cfg(test)]
 async fn run(
     root: &Path,
     ready: &Ready,
     mail: &impl Mail,
+    clock: impl Fn() -> i64,
+    gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
+) -> Result<Value> {
+    let read = |_: RouteRequest| async { panic!("this turn reads no posting") };
+    run_reading(root, ready, mail, read, clock, gate).await
+}
+
+async fn run_reading<F: Future<Output = Reread>>(
+    root: &Path,
+    ready: &Ready,
+    mail: &impl Mail,
+    read: impl FnOnce(RouteRequest) -> F,
     clock: impl Fn() -> i64,
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
@@ -919,6 +1185,8 @@ async fn run(
         return Ok(json!({"status":"held","reason":"mail_authority_unavailable"}));
     }
     let observed_clock = HandoffClock::sample();
+    // An old read is made again before anything is asked about the account.
+    ready.read_again_if_old(root, &clock, read).await?;
     // Avoid even probing the connector until current, retained data qualifies.
     let at = clock();
     let may_probe = match ready.source(root, at) {
@@ -1103,10 +1371,11 @@ async fn mail_turn(
         })
     })?;
     poll_selected(root, selected, time_now, async |candidate, goal| {
-        run(
+        run_reading(
             root,
             candidate,
             &Connections::new(root, goal),
+            campaign::source_check::dispatch_again,
             time_now,
             gate,
         )
@@ -1147,9 +1416,11 @@ async fn poll_selected(
 pub(crate) mod tests {
     use super::*;
     use crate::provider_connection_commands::tests::leave_a_stopped_connections_save;
-    use crate::{career_documents, goal_agent::delivery::Lookup};
+    use crate::{
+        career_documents, goal_agent::delivery::Lookup,
+        vacancy_assessment::official_observation::OfficialIdentity,
+    };
     use provider_connections::{config::ProviderStore, gmail::GmailAccount, vault::SecretRef};
-    use std::future::Future;
 
     use provider_connections::campaign_fixture::Receiver;
 
@@ -2901,6 +3172,265 @@ pub(crate) mod tests {
         assert!(!saved_approval(root, narrow).employer_released);
     }
 
+    /// The official source's answer about one of the two qualifying postings of
+    /// the journey for new employers.
+    fn posting_answer(board: &str, posting: &str, hours: &str, mailbox: &str) -> Reread {
+        use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+        let observation = PostingObservation {
+            source_url: format!("https://boards.greenhouse.io/{board}/jobs/{posting}"),
+            api_url: format!("https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{posting}"),
+            tenant: board.into(),
+            posting_id: posting.into(),
+            title: "Synthetic bakery vacancy".into(),
+            company_name: Some(format!("Synthetic {board}")),
+            location: None,
+            content: format!(
+                "<h2>Schedule</h2><p>Weekly hours: {hours}</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, email your CV to {mailbox}.</p>"
+            ),
+            response_sha256: "e".repeat(64),
+            contact_hints: Vec::new(),
+            reported_posting_url: None,
+        };
+        Reread::Answered(Box::new(campaign::RouteOutcome::Greenhouse(
+            VerifyOutcome::Verified(Box::new(observation)),
+        )))
+    }
+
+    fn unchanged() -> Reread {
+        posting_answer(
+            "first-new-bakery",
+            "57",
+            "20 hours",
+            "cv@first.example.invalid",
+        )
+    }
+
+    fn changed() -> Reread {
+        posting_answer(
+            "first-new-bakery",
+            "57",
+            "30 hours",
+            "cv@first.example.invalid",
+        )
+    }
+
+    fn unreachable_source() -> Reread {
+        Reread::Answered(Box::new(campaign::RouteOutcome::Greenhouse(
+            provider_connections::greenhouse::VerifyOutcome::Unavailable,
+        )))
+    }
+
+    /// One turn for the vacancy which is next, with the answer the source gives
+    /// if the posting is read. Returns the turn and how often it was read.
+    async fn turn_reading(
+        root: &Path,
+        mail: &SyntheticMail,
+        at: i64,
+        answer: impl Fn() -> Reread,
+    ) -> (Value, usize) {
+        let reads = std::cell::Cell::new(0);
+        let turn = poll_using(root, at, async |ready, _| {
+            let read = |request| {
+                reads.set(reads.get() + 1);
+                assert!(matches!(request, RouteRequest::Greenhouse(_)));
+                std::future::ready(answer())
+            };
+            run_reading(root, ready, mail, read, || at, |claim| Some(claim())).await
+        })
+        .await
+        .unwrap();
+        (turn, reads.get())
+    }
+
+    /// Save a check of the first qualifying posting, made at the time given.
+    fn checked(root: &Path, at: i64, found: campaign::source_check::Found) {
+        let identity = OfficialIdentity {
+            authority: "greenhouse".into(),
+            tenant: "first-new-bakery".into(),
+            posting_id: "57".into(),
+        };
+        campaign::source_check::save_answer(root, &identity, at, found);
+    }
+
+    async fn an_old_read_is_made_again_before_sending(
+        root: &Path,
+        goal: Uuid,
+        approval: &str,
+        [first, second]: [Uuid; 2],
+        mail: &SyntheticMail,
+        at: i64,
+    ) {
+        use campaign::source_check::Found;
+        const DAY: i64 = 86_400;
+        let synthetic = || SyntheticMail {
+            id: mail.id.clone(),
+            generation: mail.generation.clone(),
+            messages: Mutex::default(),
+        };
+        let old_profile = || {
+            let profile = copy_profile(root);
+            checked(profile.path(), at - DAY - 60, Found::Unchanged);
+            profile
+        };
+        let row = |root: &Path| listed_approval(&list(root, goal, at, true).unwrap(), approval);
+        let sent_to = |mail: &SyntheticMail| {
+            mail.messages
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|message| message.recipient.clone())
+                .collect::<Vec<_>>()
+        };
+        {
+            // Unchanged: read once, and sent in the same turn.
+            let profile = old_profile();
+            let root = profile.path();
+            let sent = synthetic();
+            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+            assert_eq!(turn["status"], "uncertain", "{turn}");
+            assert_eq!(reads, 1);
+            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+            assert_eq!(row(root)["used"], 1);
+        }
+        for (answer, reason) in [
+            (changed as fn() -> Reread, "vacancy_changed"),
+            (|| Reread::Gone, "vacancy_closed"),
+        ] {
+            let profile = old_profile();
+            let root = profile.path();
+            let sent = synthetic();
+            let (turn, reads) = turn_reading(root, &sent, at, answer).await;
+            assert_eq!(turn["reason"], reason, "{turn}");
+            assert_eq!(reads, 1);
+            assert!(sent_to(&sent).is_empty());
+            let listed = row(root);
+            assert_eq!(listed["used"], 0);
+            assert_eq!(listed["attempts"], json!([]));
+            let passed = &listed["lastCheck"][SET_ASIDE];
+            assert_eq!(passed.as_array().unwrap().len(), 1);
+            assert_eq!(passed[0]["reason"], reason);
+            assert_eq!(passed[0]["assessmentId"], json!(first));
+            assert!(!passed[0]["title"].as_str().unwrap().is_empty());
+            assert!(!passed[0]["employer"].as_str().unwrap().is_empty());
+            // The next vacancy is served, and the one passed by is not read again.
+            let ready = next_ready(root, at).unwrap().unwrap();
+            assert_eq!(ready.assessment_id, second);
+            let (turn, reads) = turn_reading(root, &sent, at, || unreachable_source()).await;
+            assert_eq!(turn["status"], "uncertain", "{turn}");
+            assert_eq!(reads, 0);
+            // The list survives the later check, and nothing waits behind it.
+            assert_eq!(row(root)["lastCheck"][SET_ASIDE][0]["reason"], reason);
+            let later = at + 1000;
+            assert!(next_ready(root, later).unwrap().is_none());
+            // A later check finds it unchanged: it comes back and is sent once.
+            checked(root, later, Found::Unchanged);
+            assert_eq!(
+                next_ready(root, later).unwrap().unwrap().assessment_id,
+                first
+            );
+            let (turn, reads) = turn_reading(root, &sent, later, || unreachable_source()).await;
+            assert_eq!(turn["status"], "connector_accepted", "{turn}");
+            assert_eq!(reads, 0);
+            assert_eq!(
+                sent_to(&sent),
+                ["hire@second.example.invalid", "cv@first.example.invalid"]
+            );
+            let listed = row(root);
+            assert_eq!(listed["used"], 2);
+            assert_eq!(listed["lastCheck"][SET_ASIDE], json!([]));
+        }
+        {
+            // The person's own check found it closed: passed by without a read.
+            let profile = copy_profile(root);
+            let root = profile.path();
+            checked(root, at, Found::Closed);
+            let sent = synthetic();
+            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+            assert_eq!(turn["reason"], "vacancy_closed", "{turn}");
+            assert_eq!(reads, 0);
+            assert!(sent_to(&sent).is_empty());
+            assert_eq!(
+                row(root)["lastCheck"][SET_ASIDE][0]["reason"],
+                "vacancy_closed"
+            );
+        }
+        {
+            // Unreachable: the vacancy, the count and the messages stay, and each
+            // try waits longer.
+            let profile = old_profile();
+            let root = profile.path();
+            let sent = synthetic();
+            let before = saved_approval(root, approval).cursor;
+            let (turn, reads) = turn_reading(root, &sent, at, unreachable_source).await;
+            assert_eq!(turn["reason"], VACANCY_UNREACHABLE, "{turn}");
+            assert_eq!(reads, 1);
+            let held = saved_approval(root, approval);
+            assert_eq!((held.cursor, held.used, held.next_at), (before, 0, at + 60));
+            let listed = row(root);
+            assert_eq!(listed["status"], "held");
+            assert_eq!(listed["holdReason"], VACANCY_UNREACHABLE);
+            assert_eq!(listed["lastCheck"]["title"], "Synthetic bakery vacancy");
+            let (turn, reads) = turn_reading(root, &sent, at + 30, unreachable_source).await;
+            assert_eq!((turn["status"].as_str(), reads), (Some("idle"), 0));
+            let (_, reads) = turn_reading(root, &sent, at + 60, unreachable_source).await;
+            assert_eq!(reads, 1);
+            let held = saved_approval(root, approval);
+            assert_eq!(
+                (held.cursor, held.used, held.next_at),
+                (before, 0, at + 180)
+            );
+            assert!(sent_to(&sent).is_empty());
+            let (turn, reads) = turn_reading(root, &sent, at + 180, unchanged).await;
+            assert_eq!(turn["status"], "uncertain", "{turn}");
+            assert_eq!(reads, 1);
+            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+        }
+        for closed in [false, true] {
+            // An excluded employer is the reason named, and is not read.
+            let profile = old_profile();
+            let root = profile.path();
+            if closed {
+                checked(root, at, Found::Closed);
+            }
+            exclude(root, goal, "First", Some("first.example.invalid"));
+            let sent = synthetic();
+            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+            assert_eq!(turn["reason"], "employer_excluded", "{turn}");
+            assert_eq!(reads, 0);
+            assert!(sent_to(&sent).is_empty());
+            let listed = row(root);
+            assert_eq!(listed["passedBy"][0]["reason"], "employer_excluded");
+            assert_eq!(listed["passedBy"][0]["exclusion"], "First");
+            assert!(listed["lastCheck"][SET_ASIDE].is_null());
+        }
+        {
+            // The read stops being recent between the answer and the claim.
+            let profile = old_profile();
+            let root = profile.path();
+            let sent = synthetic();
+            let ready = next_ready(root, at).unwrap().unwrap();
+            let read = |_| std::future::ready(unchanged());
+            let refusal = run_reading(
+                root,
+                &ready,
+                &sent,
+                read,
+                || at,
+                |claim| {
+                    checked(root, at - DAY - 60, Found::Unchanged);
+                    Some(claim())
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refusal.code, CHECK_NEEDED);
+            assert!(sent_to(&sent).is_empty());
+            assert_eq!(row(root)["used"], 0);
+            assert_eq!(document_counts(root, &sent).1, 0);
+            assert_eq!(document_counts(root, &sent).2, 0);
+        }
+    }
+
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
         root: &Path,
         goal: Uuid,
@@ -3063,6 +3593,8 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
+        an_old_read_is_made_again_before_sending(root, goal, &id, [ids[8], ids[9]], &mail, now())
+            .await;
         a_trouble_at_gmail_holds_the_approval(root, goal, now()).await;
         an_unread_approval_keeps_new_employers_waiting(root, goal, [&narrow_id, &id], &mail, now())
             .await;

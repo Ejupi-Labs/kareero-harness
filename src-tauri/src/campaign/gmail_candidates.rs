@@ -138,6 +138,25 @@ pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(
     Ok(None)
 }
 
+/// The posting of a vacancy which the saved assessment found eligible for this
+/// approval's search, as it was first read. A later check which changed or closed
+/// it takes away its eligibility and leaves this.
+pub(crate) fn assessed_posting(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+) -> Result<Option<OfficialObservation>> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let assessment = matching::read_receipt(&tx, approved.campaign_id, assessment_id)?.assessment;
+    if assessment.binding.goal_id != approved.goal_id
+        || assessment.status != crate::vacancy_assessment::matching::Status::Eligible
+    {
+        return Ok(None);
+    }
+    source_check::saved_posting(&tx, &assessment.binding)
+}
+
 /// The identifier which a saved value holds, if it holds one.
 fn saved_id(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Option<Uuid>> {
     Ok(row

@@ -182,6 +182,14 @@ pub(in crate::campaign) fn status_in(
     describe(tx, &selected(tx, campaign_id, assessment_id)?, at)
 }
 
+/// The posting as the search which this assessment rests on saved it.
+pub(in crate::campaign) fn saved_posting(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+) -> Result<Option<OfficialObservation>> {
+    Ok(saved_receipt(tx, binding)?.and_then(|row| row.observation))
+}
+
 /// What a later check found against the posting, when it found anything.
 pub(in crate::campaign) fn withdrawn(
     tx: &Transaction<'_>,
@@ -322,12 +330,7 @@ static SAVED_ANSWERS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new())
 
 /// Save one answer as a check of the person would, for every saved read.
 #[cfg(test)]
-pub(in crate::campaign) fn save_answer(
-    root: &Path,
-    posting: &OfficialIdentity,
-    at: i64,
-    found: Found,
-) {
+pub(crate) fn save_answer(root: &Path, posting: &OfficialIdentity, at: i64, found: Found) {
     let mut db = open(root, false).unwrap().unwrap();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)

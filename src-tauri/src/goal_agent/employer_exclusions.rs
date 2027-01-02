@@ -6,7 +6,9 @@ use super::{
     types::{AgentError, Result, new_id, unavailable, uuid},
 };
 use crate::{
-    manual_listings::ListingStore, vacancy_assessment::EvidenceSource, vacancy_store::VacancyStore,
+    manual_listings::ListingStore,
+    vacancy_assessment::{EvidenceSource, official_observation::OfficialObservation},
+    vacancy_store::VacancyStore,
 };
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use rusqlite::{Connection, Transaction, params};
@@ -769,6 +771,59 @@ pub(super) fn stopped_by(
     let list = applicable(db, goal).ok()?;
     let answered = answered(db, goal, vacancy).ok()?;
     let job = job(root, goal, vacancy, Some(source)).ok()?;
+    name_of(&list, &answered, &job, goal, vacancy, recipient)
+}
+
+/// What an exclusion says of an official posting which no application was prepared
+/// from, with the name of the exclusion. The worker asks before it reads such a
+/// posting, and of one which it may no longer apply to.
+pub(super) fn stopped_posting(
+    root: &Path,
+    db: &Connection,
+    goal: &str,
+    posting: &OfficialObservation,
+    contact: Contact<'_>,
+) -> Result<Option<(&'static str, Option<String>)>> {
+    let unreadable = |_| AgentError::new(UNREADABLE);
+    let list = applicable(db, goal).map_err(unreadable)?;
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let (saved, _) = VacancyStore::official_projection(goal, posting).map_err(|_| unavailable())?;
+    let vacancy = saved.vacancy_id.as_str();
+    let answered = answered(db, goal, vacancy).map_err(unreadable)?;
+    let mut job = job(root, goal, vacancy, None).map_err(unreadable)?;
+    job.names.extend(
+        posting
+            .organization
+            .clone()
+            .filter(|name| !words(name).is_empty()),
+    );
+    job.boards.push(Board {
+        authority: posting.identity.authority.clone(),
+        tenant: posting.identity.tenant.clone(),
+    });
+    job.boards.extend(board_of(&posting.source_url));
+    job.hosts.extend(host(&posting.source_url));
+    Ok(
+        decide(&list, &answered, &job, goal, vacancy, contact).map(|code| {
+            (
+                code,
+                name_of(&list, &answered, &job, goal, vacancy, contact.recipient),
+            )
+        }),
+    )
+}
+
+/// The name of the exclusion which covers or resembles an employer.
+fn name_of(
+    list: &[Exclusion],
+    answered: &HashSet<String>,
+    job: &Job,
+    goal: &str,
+    vacancy: &str,
+    recipient: Option<&str>,
+) -> Option<String> {
     let recipient = recipient.and_then(host);
     let open = |item: &&Exclusion| !answered.contains(&item.id);
     let named = |alike: fn(&str, &str) -> bool| {
@@ -777,7 +832,7 @@ pub(super) fn stopped_by(
             .find(|item| job.names.iter().any(|name| alike(&item.name, name)))
     };
     list.iter()
-        .find(|item| refusing_match(item, &job, goal, vacancy, recipient.as_deref()).is_some())
+        .find(|item| refusing_match(item, job, goal, vacancy, recipient.as_deref()).is_some())
         .or_else(|| named(asks_name))
         .or_else(|| named(similar_name))
         .map(|item| item.name.clone())

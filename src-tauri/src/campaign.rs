@@ -30,6 +30,7 @@ mod advance;
 mod verify;
 #[cfg(test)]
 pub(crate) use verify::RouteOutcome;
+pub(crate) use verify::RouteRequest;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use verify::public_openings::assessment::personal::{
     ComputedPersonalOpening, personal_opening_fixture,

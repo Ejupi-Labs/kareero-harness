@@ -43,7 +43,11 @@ type Attempt = {
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
   /** `waiting` says that the failed check keeps the approval at its vacancy. */
-  lastCheck?: { reason?: string; at?: number; waiting?: boolean; passedUnreadable?: number }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
+  lastCheck?: { reason?: string; at?: number; waiting?: boolean; passedUnreadable?: number;
+    /** The vacancy whose posting could not be read again. */
+    title?: string;
+    /** Vacancies passed by for a changed or closed posting, which a later check can bring back. */
+    setAside?: { title: string; employer: string; reason: string; at: number }[] }; passedBy?: { title: string; employer: string; reason: string; exclusion?: string; at: number }[]; attempts: Attempt[]; holdReason?: string | null; employerReleased?: boolean;
 };
 type List = {
   status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[];
@@ -89,6 +93,8 @@ const errors: Record<string, string> = {
   account_unavailable: 'The approved Gmail account could not be used. Check it under Settings, then revoke this approval and approve a new one if you signed in again.',
   connection_unavailable: 'Gmail is not connected. Connect it under Settings. A new sign-in needs a new approval.',
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
+  vacancy_changed: 'The latest vacancy’s posting changed since Kareero read it. This approval sent nothing for it and passed it by.',
+  vacancy_closed: 'The official source no longer lists the latest vacancy. This approval sent nothing for it and passed it by.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
   duplicate_application: 'An earlier application already covers this publication.',
   application_history_requires_review: 'A matching history entry needs review.',
@@ -164,8 +170,13 @@ function failedCheck(check: NonNullable<Mandate['lastCheck']>, holds: boolean, n
     return `Kareero could not read the saved record of the next vacancy at the check ${when}. That check sent nothing.`
       + (holds ? ` Kareero tries again ${nextTry(nextAt)}. After five such checks it passes that vacancy by.` : '');
   }
-  return `The check ${when} failed. That check sent nothing.`
-    + (holds ? ` Kareero tries again ${nextTry(nextAt)}.` + (others ? ' Your other approvals continue.' : '') : '');
+  const again = holds ? ` Kareero tries again ${nextTry(nextAt)}.` + (others ? ' Your other approvals continue.' : '') : '';
+  if (check.reason === 'vacancy_unreachable') {
+    return `Kareero could not read the posting of ${check.title ? `“${check.title}”` : 'the next vacancy'} again at the check ${when}. That check sent nothing.`
+      + again
+      + (holds ? ' If this stays, check your internet connection, or use Check this vacancy again in the Campaign shortlist of this goal.' : '');
+  }
+  return `The check ${when} failed. That check sent nothing.` + again;
 }
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const stamp = (seconds: number) => new Date(seconds * 1000).toLocaleString();
@@ -643,6 +654,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       for (const fact of review.confirmedFacts) facts.append(el('li', `${fact.contribution} · ${fact.source} · revision ${fact.revision}`));
       group.append(facts);
     }
+    group.append(el('p', 'Before it sends, Kareero reads a posting again when its last read is more than 24 hours old, from the official posting service of that vacancy. A changed or closed posting is not sent. While a posting cannot be read, this approval waits.'));
     group.append(el('p', review.class.matching.unknownEvidence === 'skip'
       ? 'Kareero skips vacancies with missing required evidence.'
       : 'Kareero holds vacancies with missing required evidence for review.'));
@@ -704,7 +716,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const others = rest.length > 0 && !unreadable.length && rest.every(other => other.status === 'active');
       const failed = (holds: boolean) => failedCheck(check!, holds, mandate.nextAt, others);
       // An attempt which may have been sent stands above every statement that a check sent nothing.
-      if ((held !== null || check?.reason || check?.passedUnreadable) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
+      const setAside = Array.isArray(check?.setAside) ? check.setAside : [];
+      if ((held !== null || check?.reason || check?.passedUnreadable || setAside.length) && mandate.attempts.some(attempt => ['uncertain', 'unreadable'].includes(attempt.status))) {
         entry.append(el('p', 'Kareero could not confirm whether an earlier application of this approval was sent. It is listed under Attempts.'));
       }
       if (held !== null) entry.append(el('p', waiting[held] ?? checkTrouble(held, true, mandate.nextAt)
@@ -758,6 +771,16 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (passedUnread) entry.append(el('p', passedUnread === 1
         ? 'Kareero passed by one vacancy because its saved record could not be read. Kareero sent nothing when it passed it by, and this approval does not come back to it.'
         : `Kareero passed by ${passedUnread} vacancies because their saved records could not be read. Kareero sent nothing when it passed them by, and this approval does not come back to them.`));
+      if (setAside.length) {
+        const passed = el('ul');
+        for (const job of [...setAside].reverse()) passed.append(el('li', [job.title, job.employer,
+          job.reason === 'vacancy_closed' ? 'no longer listed' : 'posting changed', stamp(job.at)].filter(Boolean).join(' · ')));
+        entry.append(el('h4', 'Passed by because the posting changed or closed'), el('p',
+          'This approval sent nothing for these.' + (running || mandate.status === 'paused'
+            ? ' It considers one again when a later check finds its posting unchanged. To check one, use Check this vacancy again in the Campaign shortlist of this goal.' : '')),
+          passed);
+        if (setAside.length >= 20) entry.append(el('p', 'Only the latest twenty are kept and listed here.'));
+      }
       if (mandate.passedBy?.length) {
         const passed = el('ul');
         for (const job of [...mandate.passedBy].reverse()) passed.append(el('li',

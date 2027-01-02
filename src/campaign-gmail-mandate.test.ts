@@ -337,6 +337,41 @@ describe('A Gmail approval reads active only when it can send', () => {
       .toBe(kept === 20);
   });
 
+  it('names the vacancies passed by for their posting and says when one comes back', async () => {
+    const at = 1_700_000_000;
+    const setAside = [{ title: 'Night baker', employer: 'Harbour Ovens', reason: 'vacancy_changed', at },
+      { title: 'Day baker', employer: 'North Mill', reason: 'vacancy_closed', at }];
+    const attempts = [{ attemptId: 'earlier', status: 'uncertain', claimedAt: at }];
+    const { entries } = mountSaved([{ lastCheck: { reason: 'vacancy_closed', setAside }, attempts },
+      { status: 'revoked', lastCheck: { setAside } }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    const shown = entries()[0].textContent!;
+    expect(shown).toContain('Night baker · Harbour Ovens · posting changed');
+    expect(shown).toContain('Day baker · North Mill · no longer listed');
+    expect(shown).toContain('The official source no longer lists the latest vacancy. This approval sent nothing for it and passed it by.');
+    expect(shown).toContain('It considers one again when a later check finds its posting unchanged.');
+    expect(shown).toContain('use Check this vacancy again in the Campaign shortlist of this goal.');
+    expect(shown.indexOf('could not confirm whether an earlier application'))
+      .toBeLessThan(shown.indexOf('This approval sent nothing for these.'));
+    expect(entries()[1].textContent).toContain('This approval sent nothing for these.');
+    expect(entries()[1].textContent).not.toContain('considers one again');
+  });
+
+  it('says that a posting could not be read again, and what the person can do', async () => {
+    const reason = 'vacancy_unreachable';
+    const lastCheck = { reason, waiting: true, at: 1_700_000_000, title: 'Night baker' };
+    const { entries } = mountSaved([{ status: 'held', holdReason: reason, lastCheck, nextAt: 1_999_999_999 },
+      { status: 'not_running', lastCheck }]);
+    await vi.waitFor(() => expect(entries()).toHaveLength(2));
+    const held = entries()[0].textContent!;
+    expect(held).toContain('could not read the posting of “Night baker” again');
+    expect(held).toContain('That check sent nothing. Kareero tries again at ');
+    expect(held).toContain('check your internet connection, or use Check this vacancy again');
+    expect(held).not.toContain(reason);
+    expect(entries()[1].textContent).toContain('could not read the posting of “Night baker” again');
+    expect(entries()[1].textContent).not.toContain('tries again');
+  });
+
   it('says which exclusion a passed-by vacancy resembled and what can be done with it', async () => {
     const at = 1_700_000_000;
     const { entries } = mountSaved([{ passedBy: [
