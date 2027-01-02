@@ -200,7 +200,7 @@ A saved CV draft offers **Use my new contact details** when the saved details gi
 
 ## What the person reads
 
-Where a CV or letter is reviewed, in the saved CV draft and in the letter editor, and under each file [of a packet](packet-document-identity.md#say-what-kareero-knows-about-the-files-of-a-packet):
+Where a CV or letter is reviewed, in the saved CV draft and in the letter editor, and under each file [of a packet](packet-document-identity.md#say-what-kareero-knows-about-the-files-of-a-packet), which leaves out the sentence about the name and says its own way forward:
 
 | Situation | Words | Way forward |
 |---|---|---|

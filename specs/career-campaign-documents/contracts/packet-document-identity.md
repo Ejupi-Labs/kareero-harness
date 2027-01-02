@@ -156,18 +156,20 @@ One native lookup knows every kind of saved file:
 | Personal cover letter, and a file saved from a personal edit of one | The review which carries the personal letter mark |
 | Two-column CV | The two-column review |
 
-A prepared file has exactly one record. No record, a record which cannot be read, and an operation which two kinds of record hold are errors, and an error is never an ordinary file. The list of saved documents and the claim before a send find a personal letter through this lookup. The list marks a prepared file whose record it cannot read, and says **Kareero could not read the record of this file. Try again.** A claim refuses such a file as it refuses another stale packet.
+A prepared file has exactly one record. No record, a record which cannot be read, and an operation which two kinds of record hold are errors, and an error is never an ordinary file. The list of saved documents and the claim before a send find a personal letter through this lookup. The list also reads the record of each prepared file which is not a personal letter. It marks one which it cannot read, and says **Kareero could not read the record of this file. Try again.**, or for a record from a later version **A newer version of Kareero saved this, so update Kareero to open it.** A claim refuses a file which has no single record as it refuses another stale packet.
 
 ### The passive command
 
-`describe_campaign_packet_files` takes one closed `input`: a packet operation (`operation` with the packet version and review digest), or a context (`campaignId` or `pantaContextId`, `assessmentId` and `selection`) with its chosen `members`. It reads and writes nothing. It answers with:
+`describe_campaign_packet_files` takes one closed `input`: a packet operation (`operation` with the packet version and review digest), or a context (`campaignId` or `pantaContextId`, `assessmentId` and `selection`) with its chosen `members`. It writes no record and no file. It answers with:
 
-- `job`: `current`, `changed` or `unreadable`. A packet operation also asks for the posting, the assessment and the facts which the packet holds.
+- `job`: `current`, `changed`, `unreadable` or `model_unavailable`. A packet operation also asks for the posting, the assessment and the facts which the packet holds. `model_unavailable` is a job which an AI model assessed and whose connection is gone, replaced or unreadable. Checking it looks the connection up as every check of that job does. It never creates the list of connections, and may only finish one which an earlier start left unfinished.
 - `detailsUnreadable`: the saved contact details cannot be read.
+- `savedNotAdded`: what a document prepared now would lack, in the words of `notAdded`. Empty when nothing would be missing or the details cannot be read.
 - `files`, one for each member in order, with its file version, name, role and:
   - `kind`: `imported`, `cv`, `cover_letter`, `edited_cv`, `edited_letter`, `personal_letter` or `two_column_cv`. An unreadable file has none.
   - `notAdded`: `details` when the document holds no block, otherwise `name` when it holds no name and `email_or_phone` when it holds neither.
   - `detailsChanged`: the saved details give another block than the document holds, also none. False when the saved details cannot be read.
+  - `savedDraft`: the file comes from a saved CV draft, as its original, as one of its revisions or as its two-column CV. Such a CV takes new details there, whatever was changed in it.
   - `reason`: why the file cannot be used here, or none. One reason, the first which holds in the order of the table below.
   - `words`: the words the person wrote which the file holds: the changed lines of an edited CV which it still includes, or the opening, motivation and closing of an edited letter. A personal letter gives none, because its text belongs to the confirmed applicant.
 
@@ -196,12 +198,15 @@ Under each file, in this order: the reason, then for an imported file **Kareero 
 
 Below the files and above Save or the ways to apply, each sentence stands once:
 
-- `job` is `changed`: **The posting, its assessment or a fact it uses has changed. Assess the job again, then prepare the files again.**
+- `job` is `changed`: **The posting, its assessment or a fact it uses has changed since this packet was reviewed. For a new application, prepare the files again from a current assessment of the job.**
+- `job` is `model_unavailable`: **The connection to the AI model which assessed this job has changed or cannot be read, so Kareero cannot say whether these files are still current. Check your connections in Settings, then assess the job again.** with **Check these files again**.
 - `job` is `unreadable`: **Kareero could not read the saved job, so it cannot say whether these files are still current.**
-- The contact details of some file changed: **To put your current details on a document, prepare it again and review a packet with the new file.** An edited CV takes them in its saved draft, with **Use my new contact details**.
-- Some prepared file lacks a name, or both an email and a phone, and its details did not change: **Add contact details**, which opens the page of details over the packet and returns to it. Then the page reads the answer again.
+- The contact details of some file changed. A file which a packet cannot take at all, a personal letter, a two-column CV or an edited CV for a job which cannot use it, gets no advice here. For a file which is not of a saved CV draft: **To put your current details on a document, prepare it again and review a packet with the new file.**, or, when no details are saved now, **You have no saved contact details now, so a document which you prepare again carries none.** For a file of a saved CV draft: **A CV from a saved CV draft takes new contact details there. Choose Prepare a document from confirmed facts, open the saved CV draft, use Use my new contact details if it is offered, save the CV file and review a packet with it.** A page without **Prepare a document from confirmed facts** leaves out those first words and begins **Open the saved CV draft**.
+- **Add contact details** opens the page of details over the packet and returns to it, and the page reads the answer again. It is offered when some prepared file lacks a name, or both an email and a phone, and either its details did not change or the saved details lack the same kind of thing, and also when details changed because none are saved now.
 - The saved details cannot be read: **Kareero could not read your contact details.** with **Open Career profile**.
 - A file or the job is unreadable, or no answer arrived: **Check these files again**. Without an answer the page says **Kareero could not read what these files hold.**
+
+When these words held the focus or the person asked for a new reading, and the new answer leaves nothing to say here, the page says **Kareero read these files again.**, so that focus never falls on an empty place.
 
 While the answer is awaited the page says **Reading what these files hold…**. Nothing else on the page waits for it. The page asks when it first shows a packet and again on a refresh, on a return to the page and after a save of the contact details. The answer replaces only its own words: the saved-file readers, the choices, the scroll position and a focus outside these words stay. Focus inside them stays on the same control, or moves to the words when it is gone. An answer for other files than the packet's members is treated as no answer.
 
@@ -211,6 +216,9 @@ While the answer is awaited the page says **Reading what these files hold…**. 
 |---|---|
 | The right kind, missing details and changed details for each of the six kinds of file, and for an imported file | Native tests with invented people and work |
 | A changed fact, a changed job, an edited file in the other role, and left-out text | Native tests |
+| Another job, an earlier assessment, a later record, an unfinished save, changed bytes, an unreadable job and a model connection which is gone, without creating the list of connections | Native tests |
+| A CV which was only reordered is named as part of its saved draft | Native test |
+| The list marks a prepared file whose record cannot be read or is newer | Native tests |
 | An unreadable or twice-held record is never an ordinary file, and unreadable details are not called unchanged | Native tests which alter one record at a time |
 | Asking writes nothing, and a saved packet keeps its bytes | Native test which compares every file of the data folder |
 | The command is granted to the main window only | Renderer command permission test |
