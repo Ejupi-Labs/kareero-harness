@@ -35,17 +35,15 @@ jobs:
           cat /etc/os-release; uname -srm
           echo '--- snaps before'; snap list || true
           echo '--- browsers before'; command -v firefox || true; dpkg -l 'firefox*' 2>/dev/null | grep '^ii' || true
-          bash tools/install_packages.sh gnome-shell ubuntu-session dbus-user-session dbus-bin xdg-desktop-portal \
-            xdg-desktop-portal-gnome xdg-desktop-portal-gtk at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential
+          bash tools/install_packages.sh xvfb openbox xdotool dbus-user-session dbus-bin xdg-desktop-portal xdg-desktop-portal-gtk \
+            at-spi2-core python3-gi gir1.2-atspi-2.0 strace build-essential x11-utils
           snap list firefox >/dev/null 2>&1 || sudo snap install firefox
           echo '--- versions'
           snap version
           snap list firefox
           snap connections firefox | grep -E 'desktop|home|Interface' || true
           dpkg-query -W -f='${Package} ${Version}\n' xdg-desktop-portal 'xdg-desktop-portal-*' xdg-permission-store xdg-document-portal 2>/dev/null | sort -u
-          gnome-shell --version
           head -n 20 /usr/share/xdg-desktop-portal/portals/*.portal /usr/share/xdg-desktop-portal/*portals.conf
-          ls /usr/share/gnome-shell/modes/ 2>/dev/null || true
           git -C browser-extension rev-parse HEAD
       - name: Build the receiver and the paired add-on, and pair Firefox with the real tool
         timeout-minutes: 8
@@ -142,7 +140,7 @@ jobs:
           sudo sh -c "nohup python3 -u '$site/serve.py' > '$HOME/kareero-trial/server.log' 2>&1 &"
           getent hosts jobs.lever.co
           curl -sS --retry 5 --retry-connrefused --cacert "$site/cert.pem" "https://jobs.lever.co/$posting"
-      - name: Send listings in a GNOME session with the portal running
+      - name: Send listings in a desktop session with the portal running
         timeout-minutes: 30
         run: |
           cat > "$HOME/kareero-trial/trial.py" <<'PYTHON'
@@ -196,55 +194,14 @@ jobs:
                   time.sleep(every)
 
 
-          # ---- the desktop: gnome-shell observes, and its remote desktop interface gives the input
+          # ---- the desktop: an X display with a window manager, real input from xdotool, the gtk portal backend
 
-          def bus_call(name, path, interface, method, arguments=None):
-              bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-              return bus.call_sync(name, path, interface, method, arguments, None, Gio.DBusCallFlags.NONE, 20000, None).unpack()
-
-
-          def shell(code):
-              # Eval exists because the shell runs with --unsafe-mode. The trial only reads the screen with it.
-              ok, text = bus_call("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "Eval", GLib.Variant("(s)", (code,)))
-              if not ok:
-                  raise RuntimeError(f"shell: {text}")
-              return json.loads(text) if text else None
-
-
-          SCREEN = """(() => {
-              const tracker = imports.gi.Shell.WindowTracker.get_default();
-              return {focus: tracker.focus_app ? tracker.focus_app.get_id() : null, overview: Main.overview.visible,
-                  pointer: global.get_pointer().slice(0, 2),
-                  windows: global.get_window_actors().map(a => {
-                      const w = a.meta_window, r = w.get_frame_rect(), app = tracker.get_window_app(w);
-                      return {title: w.get_title(), app: app ? app.get_id() : null, type: w.get_window_type(),
-                          rect: [r.x, r.y, r.width, r.height], focused: w.has_focus()};
-                  })};
-          })()"""
-
-          # The shell's own modal dialogs, which is where it draws the question of the portal.
-          DIALOG = """(() => {
-              const St = imports.gi.St, words = [], buttons = {}, kinds = [];
-              const walk = a => {
-                  if (!a.visible || !a.mapped) return;
-                  if (/Dialog/.test(a.constructor.name)) kinds.push(a.constructor.name);
-                  if (a instanceof St.Button) {
-                      const [x, y] = a.get_transformed_position(), [w, h] = a.get_transformed_size();
-                      const label = a.label || a.get_children().map(c => c.text).find(Boolean);
-                      if (label) buttons[label] = [x + w / 2, y + h / 2];
-                  } else if (a instanceof St.Label && a.text) words.push(a.text);
-                  a.get_children().forEach(walk);
-              };
-              walk(Main.layoutManager.modalDialogGroup);
-              return Object.keys(buttons).length ? {words, buttons, kinds} : null;
-          })()"""
+          def focused():
+              return run("xdotool", "getactivewindow", "getwindowname")
 
 
           def desktop_question():
-              # gnome-shell may draw it as its own modal dialog, or a portal backend as its own window.
-              found = shell(DIALOG)
-              if found:
-                  return {**found, "drawn_by": "gnome-shell"}
+              # The dialog which xdg-desktop-portal-gtk draws.
               refresh()
               for app in children(Atspi.get_desktop(0)):
                   if "portal" not in (app.get_name() or ""):
@@ -253,90 +210,41 @@ jobs:
                       try:
                           if not showing(frame):
                               continue
-                          said, buttons, nodes = [], [], {}
+                          said, buttons = [], {}
                           for node, _ in walk(frame):
                               name, role = node.get_name() or "", node.get_role_name()
                               if name and showing(node):
                                   said.append(f"{role}: {name}")
                                   if role in ("button", "push button"):
-                                      buttons.append(name)
-                                      nodes[name] = node
-                          if "Allow" in nodes:
-                              return {"words": said, "buttons": buttons, "nodes": nodes, "drawn_by": app.get_name()}
+                                      box = extents(node)
+                                      buttons[name] = (box[0] + box[2] / 2, box[1] + box[3] / 2)
+                          if "Allow" in buttons:
+                              return {"words": said, "buttons": buttons, "drawn_by": app.get_name()}
                       except GLib.Error:
                           continue
               return None
 
 
           def described(question):
-              return json.dumps({k: v for k, v in question.items() if k != "nodes"}) if question else "None"
-
-
-          def screenshot(name):
-              SHOTS.mkdir(exist_ok=True)
-              file = SHOTS / f"{int((time.monotonic() - STARTED) * 10):06d}-{re.sub(r'[^a-z0-9]+', '-', name.lower())}.png"
-              try:
-                  bus_call("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot",
-                           "Screenshot", GLib.Variant("(bbs)", (True, False, str(file))))
-                  say("screenshot", file.name)
-              except Exception as error:
-                  say("no screenshot:", error)
+              return json.dumps(question) if question else "None"
 
 
           class Input:
-              # The shell's own virtual input devices, the same kind which its on-screen keyboard uses.
-              def __init__(self):
-                  shell("""(() => {
-                      const C = imports.gi.Clutter, seat = C.get_default_backend().get_default_seat();
-                      global._trialPointer = seat.create_virtual_device(C.InputDeviceType.POINTER_DEVICE);
-                      global._trialKeys = seat.create_virtual_device(C.InputDeviceType.KEYBOARD_DEVICE);
-                      return true;
-                  })()""")
-
               def move(self, x, y):
-                  # A first motion out of the top left corner is stopped at the edge, so the pointer is sent until it is there.
-                  for _ in range(4):
-                      shell(f"global._trialPointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), {float(x)}, {float(y)})")
-                      time.sleep(0.2)
-                      px, py = shell("global.get_pointer().slice(0, 2)")
-                      if abs(px - x) <= 2 and abs(py - y) <= 2:
-                          return
-                  raise RuntimeError(f"the pointer stays at {(px, py)} instead of {(int(x), int(y))}")
-
-              def button(self, state):
-                  shell(f"global._trialPointer.notify_button(imports.gi.GLib.get_monotonic_time(), imports.gi.Clutter.BUTTON_PRIMARY, imports.gi.Clutter.ButtonState.{state})")
+                  run("xdotool", "mousemove", str(int(x)), str(int(y)))
 
               def click(self, x, y, what):
-                  close_shell_menu()
                   say(f"click {what} at {int(x)},{int(y)}")
                   self.move(x, y)
                   time.sleep(0.2)
-                  self.button("PRESSED")
-                  time.sleep(0.08)
-                  self.button("RELEASED")
-
-              def key(self, symbol, state):
-                  shell(f"global._trialKeys.notify_keyval(imports.gi.GLib.get_monotonic_time(), {symbol}, imports.gi.Clutter.KeyState.{state})")
-                  time.sleep(0.05)
+                  run("xdotool", "click", "1")
 
               def keys(self, *symbols):
-                  for symbol in symbols:
-                      self.key(symbol, "PRESSED")
-                  for symbol in reversed(symbols):
-                      self.key(symbol, "RELEASED")
+                  run("xdotool", "key", "+".join(symbols))
 
 
-          def close_shell_menu():
-              # A menu of the shell's own panel would take every later click and key. No step opens one on purpose.
-              if shell("Main.actionMode !== imports.gi.Shell.ActionMode.NORMAL") and not shell(DIALOG):
-                  say("the shell has a menu or an overview open; closing it with Escape")
-                  screenshot("shell menu open")
-                  INPUT.keys(ESCAPE)
-                  time.sleep(1)
-
-
-          ESCAPE, SUPER, UP, CONTROL, SHIFT, Q, RETURN = 0xff1b, 0xffeb, 0xff52, 0xffe3, 0xffe1, 0x71, 0xff0d
-          INPUT = None
+          ESCAPE, CONTROL, Q, RETURN = "Escape", "ctrl", "q", "Return"
+          INPUT = Input()
 
 
           # ---- the words and buttons of the real popup, from the accessibility tree which a screen reader uses
@@ -436,33 +344,8 @@ jobs:
                           return
 
 
-          def to_screen(x, y):
-              # Under Wayland a program does not know where its window is. The shell does.
-              refresh()
-              frames = [n for a in firefox_apps() for n in children(a) if n.get_role_name() in ("frame", "window") and showing(n)]
-              windows = [w for w in shell(SCREEN)["windows"] if w["type"] == 0 and "firefox" in (w["app"] or w["title"] or "").lower()]
-              if not frames or not windows:
-                  raise RuntimeError(f"no Firefox window to aim at: {len(frames)} accessible frames, shell {shell(SCREEN)}")
-              frame, window = extents(frames[0]), windows[0]["rect"]
-              return window[0] - frame[0] + x, window[1] - frame[1] + y
-
-
-          def popup_windows():
-              return [w for w in shell(SCREEN)["windows"] if w["type"] != 0 and "firefox" in (w["app"] or "").lower()]
-
-
-          def popup_point(state, box):
-              x, y = to_screen(box[0] + box[2] / 2, box[1] + box[3] / 2)
-              doc = state["box"]
-              dx, dy = to_screen(doc[0], doc[1])
-              for window in popup_windows():
-                  left, top, width, height = window["rect"]
-                  if abs(width - doc[2]) < 60 and abs(height - doc[3]) < 60:
-                      cx, cy = left + (width - doc[2]) / 2 - dx, top + (height - doc[3]) / 2 - dy
-                      if abs(cx) > 4 or abs(cy) > 4:
-                          say("the popup window is", window["rect"], "which moves the click by", (cx, cy))
-                          return x + cx, y + cy
-              return x, y
+          def centre(box):
+              return box[0] + box[2] / 2, box[1] + box[3] / 2
 
 
           # ---- WebDriver through geckodriver: loads the temporary add-on, opens the page, finds Firefox's own buttons
@@ -526,13 +409,11 @@ jobs:
                   say(self.name, "temporary add-on loaded:", added)
                   time.sleep(3)
                   self.driver.chrome("const { CustomizableUI } = window; CustomizableUI.addWidgetToArea(arguments[0], CustomizableUI.AREA_NAVBAR);", WIDGET)
-                  close_shell_menu()
-                  INPUT.keys(SUPER, UP)
+                  self.driver.chrome("window.resizeTo(1300, 900); window.moveTo(0, 0);")
                   time.sleep(1)
                   self.driver.post("/url", {"url": PAGE})
                   time.sleep(2)
-                  say(self.name, "the shell sees:", shell(SCREEN))
-                  screenshot(f"{self.name} started")
+                  say(self.name, "active window:", focused())
 
               def processes(self):
                   found = []
@@ -553,7 +434,6 @@ jobs:
                       try:
                           until("the browser to close", lambda: not self.processes(), 5, 1)
                       except RuntimeError:
-                          screenshot(f"{self.name} after ctrl q")
                           INPUT.keys(RETURN)  # Firefox on Linux asks before it quits by this shortcut
                           until("the browser to close", lambda: not self.processes(), 20, 1)
                       say(self.name, "closed with Ctrl+Q")
@@ -568,11 +448,7 @@ jobs:
                   spot = self.driver.chrome("""
                       const box = document.getElementById(arguments[0]).getBoundingClientRect();
                       return [window.mozInnerScreenX + box.x + box.width / 2, window.mozInnerScreenY + box.y + box.height / 2];""", WIDGET)
-                  INPUT.click(*to_screen(*spot), "the toolbar button of the add-on")
-                  time.sleep(1.5)
-                  say("under the pointer Firefox has:", self.driver.chrome(
-                      "return [...document.querySelectorAll(':hover')].map(n => n.id).filter(Boolean).slice(-3);"),
-                      "| popup windows the shell sees:", [w["rect"] for w in popup_windows()])
+                  INPUT.click(*spot, "the toolbar button of the add-on")
 
               def settled(self):
                   state = popup_state()
@@ -591,7 +467,6 @@ jobs:
                           if desktop_question():
                               raise
                           say(self.name, "the click opened no popup; pressing the toolbar button through the accessibility tree")
-                          screenshot("click opened no popup")
                           refresh()
                           button = next(n for a in firefox_apps() for n, _ in walk(a)
                                         if n.get_name() == "Kareero Listing Inbox" and "button" in n.get_role_name())
@@ -599,7 +474,6 @@ jobs:
                       state = until("the popup", self.settled, 15)
                   except RuntimeError:
                       dump_tree()
-                      screenshot("no popup")
                       raise
                   time.sleep(2.5)  # the popup gives a paired receiver two seconds before it says that it waits
                   state = self.settled() or state
@@ -618,7 +492,7 @@ jobs:
                       time.sleep(1)
                       state = popup_state()
                       say("now at", state["controls"][label]["box"], "in", state["box"])
-                  INPUT.click(*popup_point(state, state["controls"][label]["box"]), f"'{label}' in the popup")
+                  INPUT.click(*centre(state["controls"][label]["box"]), f"'{label}' in the popup")
 
               def close_popup(self):
                   if popup_state() and not desktop_question():
@@ -632,7 +506,6 @@ jobs:
                   time.sleep(2.5)
                   state = self.settled()
                   self.show(state, when)
-                  screenshot(f"{self.name} {when}")
                   return state
 
               def firefox_allow(self):
@@ -647,7 +520,7 @@ jobs:
                   found = until("Firefox's permission question", doorhanger, 20)
                   say(self.name, "Firefox asks:", found["text"], "| button:", found["label"])
                   time.sleep(1.5)
-                  INPUT.click(*to_screen(found["x"], found["y"]), "Firefox's " + str(found["label"]))
+                  INPUT.click(found["x"], found["y"], "Firefox's " + str(found["label"]))
 
 
           # ---- what the receiver, the inbox and the permission store say
@@ -716,10 +589,8 @@ jobs:
                       seen = current
                   if dialog := desktop_question():
                       say("the desktop asks during Send:", described(dialog))
-                      screenshot(f"{label} question during send")
                   time.sleep(0.5)
               receiver_said()
-              screenshot(f"{label} after send")
               rows = listing_rows()
               RESULTS[label] = len(rows) > before
               say("inbox rows before", before, "after", len(rows))
@@ -744,12 +615,10 @@ jobs:
                   dialog = until("the desktop's question", lambda: desktop_question(), how_long, 0.3)
               except RuntimeError:
                   say("the desktop showed no question within", how_long, "s. Popup:", words())
-                  screenshot("no question")
                   return None
               say(f"the desktop asks, {time.monotonic() - asked:.1f} s after waiting began:", described(dialog))
               say("popup while the question is open:", words())
-              say("the shell sees:", shell(SCREEN))
-              screenshot(f"{browser.name} question")
+              say("active window:", focused())
               return dialog
 
 
@@ -761,21 +630,16 @@ jobs:
 
 
           def answer(dialog, allow):
-              refusing = [l for l in dialog["buttons"] if l.lower().startswith(("don", "deny", "cancel"))]
+              refusing = sorted((l for l in dialog["buttons"] if l.lower().startswith(("don", "deny", "cancel"))),
+                                key=lambda l: l.lower().startswith("cancel"))
               label = "Allow" if allow else refusing[0]
-              if "nodes" in dialog:
-                  # The accessibility action of the dialog's own button, as a screen reader would press it.
-                  say(f"press '{label}' in the desktop's question through the accessibility tree")
-                  say("pressed:", Atspi.Action.do_action(dialog["nodes"][label], 0))
-              else:
-                  INPUT.click(*dialog["buttons"][label], f"'{label}' in the desktop's question")
+              INPUT.click(*dialog["buttons"][label], f"'{label}' in the desktop's question")
               time.sleep(3)
               say("desktop question after the answer:", described(desktop_question()))
 
 
           def connected(browser, when):
               state = browser.open_popup(when)
-              screenshot(f"{browser.name} {when}")
               return "Local delivery is allowed." in state["text"]
 
 
@@ -792,7 +656,6 @@ jobs:
                           say("the link points to", Atspi.Hyperlink.get_uri(Atspi.Accessible.get_hyperlink(link["node"]), 0))
                       except Exception as error:
                           say("link address not readable:", error)
-                  screenshot(f"{label} pairing help")
               else:
                   say(label, "the popup has no 'Pair with the desktop'")
               command = next(l for l in README.read_text().splitlines() if l.startswith("gdbus call") and "PermissionStore.Delete" in l)
@@ -850,7 +713,6 @@ jobs:
               browser.toolbar_button()
               time.sleep(3)
               say("popup after that click:", words(), "| question still there:", bool(desktop_question()))
-              screenshot("step 1 open again before answer")
               time.sleep(max(0, 10 - (time.monotonic() - appeared)))
               dialog = desktop_question() or dialog
               say(f"answering {time.monotonic() - appeared:.1f} s after the question appeared")
@@ -901,7 +763,6 @@ jobs:
                   say("popup right after the refusal:", words())
                   browser.close_popup()
                   state = browser.open_popup(f"{step}: opened after the refusal")
-                  screenshot(f"{step} after refusal")
                   state = browser.read_listing(f"{step}: read after the refusal")
                   RESULTS[f"{step}: Send absent"] = "Send to Kareero" not in state["controls"]
                   say(step, "Send is absent:", RESULTS[f"{step}: Send absent"])
@@ -956,8 +817,7 @@ jobs:
                   try:
                       say("popup now:", words())
                       say("desktop question now:", described(desktop_question()))
-                      say("the shell sees:", shell(SCREEN))
-                      screenshot(f"{name} failed")
+                      say("active window:", focused())
                       dump_tree()
                   except Exception as error:
                       say("no further state:", error)
@@ -980,37 +840,17 @@ jobs:
 
 
           def start_session():
-              global INPUT
-              extra = "/var/lib/snapd/desktop"
-              dirs = os.environ.get("XDG_DATA_DIRS", "/usr/share/ubuntu:/usr/local/share:/usr/share")
-              os.environ.update(XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="wayland", XDG_SESSION_DESKTOP="ubuntu",
-                                GNOME_SHELL_SESSION_MODE="ubuntu", GNOME_ACCESSIBILITY="1",
-                                XDG_DATA_DIRS=dirs if extra in dirs else f"{dirs}:{extra}")
-              say("XDG_DATA_DIRS", os.environ["XDG_DATA_DIRS"])
-              for setting in (("org.gnome.desktop.interface", "toolkit-accessibility", "true"),
-                              ("org.gnome.shell", "welcome-dialog-last-shown-version", "'999'"),
-                              ("org.gnome.desktop.session", "idle-delay", "0"),
-                              ("org.gnome.desktop.interface", "enable-hot-corners", "false")):
-                  say("gsettings", *setting, run("gsettings", "set", *setting))
-              run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service",
-                  "xdg-desktop-portal-gnome.service")
-              mode = "ubuntu" if Path("/usr/share/gnome-shell/modes/ubuntu.json").exists() else "user"
-              background(["gnome-shell", "--headless", "--wayland", "--wayland-display", "wayland-0", "--unsafe-mode",
-                          f"--mode={mode}", "--virtual-monitor", "1600x1000"], "gnome-shell.log")
-              until("gnome-shell", lambda: shell("1 + 1") == 2, 90, 2)
-              os.environ["WAYLAND_DISPLAY"] = "wayland-0"
-              say("dbus environment:", run("dbus-update-activation-environment", "--systemd", "WAYLAND_DISPLAY",
-                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "XDG_DATA_DIRS", "GNOME_ACCESSIBILITY"))
-              say("gnome-shell started in mode", mode)
-              INPUT = Input()
-              INPUT.keys(SHIFT)
-              time.sleep(8)
-              INPUT.keys(ESCAPE)  # a new session opens in the overview
-              time.sleep(3)
-              INPUT.move(800, 500)
-              say("the shell sees:", shell(SCREEN))
-              screenshot("desktop")
+              os.environ.update(DISPLAY=":99", XDG_CURRENT_DESKTOP="ubuntu:GNOME", XDG_SESSION_TYPE="x11", GNOME_ACCESSIBILITY="1")
+              background(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"], "xvfb.log")
+              until("the display", lambda: "dimensions" in run("xdpyinfo"), 20)
+              background(["openbox"], "openbox.log")
+              say("dbus environment:", run("dbus-update-activation-environment", "--systemd", "DISPLAY", "XDG_CURRENT_DESKTOP",
+                  "XDG_SESSION_TYPE", "GNOME_ACCESSIBILITY"))
+              run("gsettings", "set", "org.gnome.desktop.interface", "toolkit-accessibility", "true")
+              run("systemctl", "--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service")
               debug = {**os.environ, "G_MESSAGES_DEBUG": "all"}
+              background(["/usr/libexec/xdg-desktop-portal-gtk", "--verbose"], "portal-gtk.log", debug)
+              time.sleep(2)
               portal = background(["/usr/libexec/xdg-desktop-portal", "--verbose", "--replace"], "portal.log", debug)
               interface = lambda: run("busctl", "--user", "introspect", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
               until("the portal", lambda: "org.freedesktop.portal.WebExtensions" in interface(), 60, 1)
@@ -1019,7 +859,7 @@ jobs:
 
 
           def print_logs():
-              for name in ("portal.log", "gnome-shell.log", "snap-firefox.log", "geckodriver.log", "strace-own.log"):
+              for name in ("portal.log", "portal-gtk.log", "snap-firefox.log", "geckodriver.log", "strace-own.log"):
                   path = TRIAL / name
                   text = path.read_text(errors="replace").splitlines() if path.exists() else []
                   if name == "geckodriver.log":
@@ -1102,11 +942,3 @@ jobs:
           timeout 1700 systemd-run --user --wait --pipe --collect --quiet --property=RuntimeMaxSec=1600 \
             -E HOME="$HOME" -E PATH="$PATH" -E EXTENSION_SOURCE="$GITHUB_WORKSPACE/browser-extension" \
             python3 -u "$HOME/kareero-trial/trial.py"
-      - name: Keep the screenshots of the invented desktop
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: screenshots
-          path: /home/runner/kareero-trial/shots
-          retention-days: 3
-          if-no-files-found: ignore
