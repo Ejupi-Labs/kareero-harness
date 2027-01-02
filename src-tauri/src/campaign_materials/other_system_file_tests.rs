@@ -109,8 +109,38 @@ fn every_revision_of_an_edited_cv_opens_with_its_saved_file() {
     });
 }
 
-fn goal_of(view: &DraftView) -> Uuid {
+pub(super) fn goal_of(view: &DraftView) -> Uuid {
     Uuid::parse_str(&view.review.draft.request.selection.goal_id).unwrap()
+}
+
+#[test]
+fn a_shortened_cv_is_listed_without_its_original_where_the_writer_differs() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (_, original) = prepared_without_details(root).await;
+        let target = original.head.order[1].clone();
+        let hidden = membership_save(root, &original, omit(&original, &target));
+        write(root, |db| {
+            db.execute(
+                "DELETE FROM material_reviews WHERE operation=?",
+                [original.root.operation_id.to_string()],
+            )
+            .map_err(|_| Error::StoreUnavailable)
+        })
+        .unwrap();
+        let listed = || {
+            let listed = Reviews::default()
+                .mixed_catalogue(None, root, goal_of(&hidden), None)
+                .unwrap();
+            serde_json::to_value(listed).unwrap()
+        };
+        let here = listed();
+        assert_eq!(here["reviews"][0]["state"], "section_unavailable");
+
+        let _other = write_as_another_system();
+        assert!(listed() == here, "listed as on the system which saved it");
+    });
 }
 
 #[test]

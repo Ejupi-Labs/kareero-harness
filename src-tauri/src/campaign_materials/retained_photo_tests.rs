@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "retained_photo_other_writer_tests.rs"]
+mod other_writer;
+
 struct Editor<'a> {
     reviews: &'a Reviews,
     root: &'a Path,

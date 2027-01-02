@@ -533,6 +533,30 @@ describe('shared CV wording review and exact recovery', () => {
     },
   );
 
+  it('says how to save an unfinished edit which can no longer be finished as it was approved', async () => {
+    const root = el(), fixture = setup(), warm = fixture.mount(root);
+    await review(root, 'Recorded a later delivery.');
+    vi.mocked(fixture.service.wording.commit).mockResolvedValueOnce(unknown());
+    dispatch(root, 'Save CV wording'); await wait();
+    warm.dispose(); fixture.mount(root);
+    // Another writer prepares another file, so the digest of the review differs.
+    const prepare = vi.mocked(fixture.service.wording.review), usual = prepare.getMockImplementation()!;
+    prepare.mockImplementationOnce(async request => {
+      const reply = await usual(request);
+      return reply.ok ? ready({ ...reply.value, reviewDigest: '1'.repeat(64) }) : reply;
+    });
+    dispatch(root, 'Check saved CV wording'); dispatch(root, 'Check this save'); await wait();
+    expect(root.querySelector('#campaign-cv-wording-result')?.textContent).toBe(
+      'This save cannot be finished as you approved it. To keep this wording, copy it, choose Cancel edit, open this paragraph again and save it there.');
+    expect(root.querySelector('textarea')!.value).toBe('Recorded a later delivery.');
+    expect(button(root, 'Review wording').getAttribute('aria-disabled')).toBe('true');
+    expect(() => button(root, 'Continue this save')).toThrow();
+    dispatch(root, 'Cancel edit');
+    await review(root, 'Recorded a later delivery.');
+    dispatch(root, 'Save CV wording'); await wait();
+    expect(fixture.view().head.ordinal).toBe(2);
+  });
+
   it.each(['order change', 'changed wording', 'unavailable'] as const)(
     'keeps exact earlier words separate from the current paragraph on passive Check after %s', async situation => {
       const root = el(), fixture = setup(), warm = fixture.mount(root);

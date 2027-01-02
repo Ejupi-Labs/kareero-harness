@@ -232,6 +232,8 @@ impl Composition {
             .transpose()?;
         let bytes = compose_retained(&self.draft, input.widths(), start, Some(image))
             .map_err(|_| Error::ReviewUnavailable)?;
+        #[cfg(test)]
+        let bytes = crate::campaign_materials::kept_word_files::from_the_writer(bytes);
         if bytes.is_empty() || bytes.len() > ARCHIVE_LIMIT {
             return Err(Error::ReviewUnavailable);
         }

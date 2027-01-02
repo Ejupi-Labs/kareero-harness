@@ -5,6 +5,9 @@ use super::*;
 #[path = "other_system_file_tests.rs"]
 mod other_system_files;
 
+#[path = "saved_file_check_tests.rs"]
+mod saved_file_checks;
+
 use crate::{
     campaign,
     campaign_document_packet::{self as packet, with_scope},

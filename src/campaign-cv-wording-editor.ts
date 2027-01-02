@@ -1264,7 +1264,11 @@ export function mountCampaignCvWordingEditor(host: HTMLElement, options: Options
       if (deferredDetails?.kind === 'pending') {
         target = anchor; source = receiptSource;
       }
-      await compareCurrent(exact.ok ? 'The pending wording remains held.' : refusal(exact.reason));
+      // A request which prepares another file than the approved one can never be finished.
+      await compareCurrent(!exact.ok ? refusal(exact.reason)
+        : validWordingReview(exact.value, view, receipt.wording.request)
+          ? 'This save cannot be finished as you approved it. To keep this wording, copy it, choose Cancel edit, open this paragraph again and save it there.'
+          : 'This wording save could not be verified. You can check again.');
     }
   }
 
