@@ -9,7 +9,8 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "chec
 FIRST = "already-checked"
 PARTS = {
     "linux": {"linux-native", "linux-tests-needing-their-own-build", "linux-lint", "linux-saved-criteria-count"},
-    "windows": {"windows-arm64", "windows-script-tests"},
+    "windows": {"windows-arm64", "windows-arm64-campaign-materials-tests", "windows-arm64-interface-tests",
+                "windows-arm64-lints-and-separate-crates", "windows-script-tests"},
     "accounts": {"applicant-account-programs", "applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},
     "others": {"linux-installed-applicant", "script-tests", "retained-cv-files", "retained-cv-tests",
@@ -134,6 +135,35 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
                 self.assertEqual(everything - left, {"applicant-account-part"})
                 # The closing job still runs, and it accepts nothing but success of the parts.
                 self.assertIn("applicant-account", left)
+
+    def test_the_two_windows_native_jobs_divide_the_tests_between_them(self):
+        tests = "      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked -- "
+        first = self.jobs["windows-arm64"]
+        second = self.jobs["windows-arm64-campaign-materials-tests"]
+        self.assertEqual(re.findall(rf"(?m)^{tests}(.*)$", first), ["--skip 'campaign_materials::'"])
+        self.assertEqual(re.findall(rf"(?m)^{tests}(.*)$", second), ["'campaign_materials::'"])
+        # Apart from that choice and what follows it, both build and start the tests in the same way.
+        self.assertEqual(first.split("      # The campaign materials tests")[0],
+                         second.split("      # Exactly the tests which")[0])
+
+    def test_each_windows_check_stands_in_one_job(self):
+        steps = "".join(block for name, block in self.jobs.items() if name in PARTS["windows"])
+        cargo = "cargo {} --manifest-path src-tauri/{}Cargo.toml"
+        panta, pdf = "crates/panta-source/", "crates/pdf-document/"
+        for command in ("run: npm run check\n", "run: npm test\n",
+                        cargo.format("fmt", "") + " --all --check\n",
+                        cargo.format("clippy", "") + " --workspace --locked --all-targets -- -D warnings\n",
+                        cargo.format("fmt", panta) + " --check\n",
+                        cargo.format("clippy", panta) + " --locked --all-targets -- -D warnings\n",
+                        cargo.format("test", panta) + " --locked\n",
+                        cargo.format("test", pdf) + " --locked\n",
+                        "python -B tests/application-delivery/check_windows_campaign_journeys.py\n",
+                        "test_windows_campaign_journeys.py\n",
+                        "run: ./tests/application-delivery/installed-process-close.test.ps1\n",
+                        "run: ./tests/application-delivery/worker_start_evidence.test.ps1\n",
+                        "run: ./tests/application-delivery/worker_task_properties.test.ps1\n"):
+            with self.subTest(command=command):
+                self.assertEqual(steps.count(command), 1)
 
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]

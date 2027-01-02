@@ -498,6 +498,66 @@ jobs:
       !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
     runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      # The test programs are smaller, are built faster and start faster without debug information.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          cache: npm
+      - name: Install the Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal
+      - run: npm ci
+      - run: npm run build
+      # The campaign materials tests run in the job beside this one.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked -- --skip 'campaign_materials::'
+
+  windows-arm64-campaign-materials-tests:
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      # The test programs are smaller, are built faster and start faster without debug information.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          cache: npm
+      - name: Install the Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal
+      - run: npm ci
+      - run: npm run build
+      # Exactly the tests which the other native job skips.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked -- 'campaign_materials::'
+      - name: Check controlled campaign applications and restart on Windows
+        run: |
+          python -B -m unittest discover -s tests/application-delivery -p test_windows_campaign_journeys.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/application-delivery/check_windows_campaign_journeys.py
+
+  windows-arm64-interface-tests:
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
+    runs-on: windows-11-arm
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
     steps:
@@ -508,20 +568,28 @@ jobs:
         with:
           node-version: 24.18.1
           cache: npm
-      - name: Install Rust components
-        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
       - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
+
+  windows-arm64-lints-and-separate-crates:
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust components
+        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
-      - name: Check controlled campaign applications and restart on Windows
-        run: |
-          python -B -m unittest discover -s tests/application-delivery -p test_windows_campaign_journeys.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B tests/application-delivery/check_windows_campaign_journeys.py
       - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
