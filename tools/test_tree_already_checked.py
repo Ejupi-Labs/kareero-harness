@@ -75,8 +75,11 @@ class AlreadyChecked(unittest.TestCase):
         self.assertTrue(self.ask(self.run_of(id=1, conclusion="failure"), self.run_of(id=2))[0])
 
     def test_a_commit_which_is_not_such_a_merge_is_not_checked(self):
-        self.assertFalse(self.ask(self.run_of())[0])  # One parent.
+        self.assertFalse(self.ask(self.run_of())[0])  # No parent.
         self.change("later")
+        found, said = self.ask(self.run_of())  # One parent, as a squash, a fast forward or a direct push leaves.
+        self.assertFalse(found)
+        self.assertIn("not a merge of two commits", said)
         self.merge()  # The tree holds what the head never had.
         self.assertFalse(self.ask(self.run_of())[0])
 

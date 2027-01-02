@@ -5,11 +5,13 @@ from pathlib import Path
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "check.yml"
+PARTS_SPECIFICATION = WORKFLOW.parents[2] / "specs" / "start-one-part-of-checks" / "spec.md"
 # The job every other job waits for. It belongs to no part and runs only for a push to main.
 FIRST = "already-checked"
 PARTS = {
     "linux": {"linux-native", "linux-tests-needing-their-own-build", "linux-lint", "linux-saved-criteria-count"},
-    "windows": {"windows-arm64", "windows-script-tests"},
+    "windows": {"windows-arm64", "windows-arm64-campaign-materials-tests", "windows-arm64-interface-tests",
+                "windows-arm64-lints-and-separate-crates", "windows-script-tests"},
     "accounts": {"applicant-account-programs", "applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},
     "others": {"linux-installed-applicant", "script-tests", "retained-cv-files", "retained-cv-tests",
@@ -61,6 +63,11 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
     def test_every_job_belongs_to_one_part(self):
         self.assertEqual(sorted(self.jobs), sorted([FIRST, *(name for names in PARTS.values() for name in names)]))
 
+    def test_the_table_of_parts_names_the_jobs_of_each_part(self):
+        rows = re.findall(r"(?m)^\| `(\w+)` \| (.*) \|$", PARTS_SPECIFICATION.read_text(encoding="utf-8"))
+        self.assertEqual({part: sorted(re.findall(r"`([\w-]+)`", names)) for part, names in rows},
+                         {part: sorted(names) for part, names in PARTS.items()})
+
     def test_a_manual_start_runs_the_chosen_part(self):
         for part, names in PARTS.items():
             with self.subTest(part=part):
@@ -72,6 +79,43 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         self.assertEqual(self.chosen("pull_request", ""), set(self.jobs) - {FIRST})
         # The installed applicant job never ran for a push.
         self.assertEqual(self.chosen("push", ""), set(self.jobs) - {"linux-installed-applicant"})
+
+    def test_every_answer_which_a_condition_reads_is_given_by_a_step_of_that_job(self):
+        read = set(re.findall(r"needs\.([\w-]+)\.outputs\.(\w+)", self.workflow))
+        self.assertLessEqual({(FIRST, "already_checked"), ("retained-cv-files", "needed")}, read)
+        for job, name in sorted(read):
+            with self.subTest(job=job, output=name):
+                given = re.search(rf"(?m)^      {name}: \${{{{ steps\.([\w-]+)\.outputs\.(\w+) }}}}$", self.jobs[job])
+                self.assertIsNotNone(given)
+                self.assertEqual(given[2], name)
+                self.assertRegex(self.jobs[job], rf"(?m)^        id: {given[1]}$")
+
+    def test_each_question_is_answered_by_its_script(self):
+        self.assertIn("      already_checked: ${{ steps.ask.outputs.already_checked }}\n", self.jobs[FIRST])
+        self.assertIn("        id: ask\n"
+                      "        env:\n"
+                      "          GITHUB_TOKEN: ${{ github.token }}\n"
+                      '        run: python3 -I tools/tree_already_checked.py >> "$GITHUB_OUTPUT"\n', self.jobs[FIRST])
+        self.assertIn("          fetch-depth: 0\n", self.jobs[FIRST])
+        asking = self.jobs["retained-cv-files"]
+        self.assertIn("      needed: ${{ steps.choose.outputs.needed }}\n", asking)
+        self.assertIn("          fetch-depth: 0\n", asking)
+        self.assertIn("        id: choose\n", asking)
+        # The first parent of a pull request's merge, or what the branch held before a push.
+        self.assertIn("          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || "
+                      "github.event_name == 'push' && github.event.before || '' }}\n", asking)
+        self.assertIn('          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \\\n'
+                      "            --job .github/workflows/check.yml:retained-cv-tests tests/retained-cv "
+                      '>> "$GITHUB_OUTPUT"\n', asking)
+
+    def test_the_retained_cv_readers_are_downloaded_with_the_same_limits(self):
+        shared = (WORKFLOW.parents[2] / "tools" / "install_packages.sh").read_text(encoding="utf-8")
+        for text in (shared, self.jobs["retained-cv-tests"]):
+            for option in ("timeout --kill-after=30s 5m apt-get", "Acquire::Retries=1", "Acquire::http::Timeout=30",
+                           "Acquire::https::Timeout=30", "APT::Update::Error-Mode=any",
+                           "Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=-",
+                           'apt-get "${ubuntu[@]}" -o Acquire::Retries=1', 'sudo apt-get "${ubuntu[@]}" install '):
+                self.assertIn(option, text)
 
     def test_only_a_plain_no_leaves_the_retained_cv_tests_out(self):
         for event in ("pull_request", "push", "workflow_dispatch"):
@@ -99,6 +143,43 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
                 self.assertEqual(everything - left, {"applicant-account-part"})
                 # The closing job still runs, and it accepts nothing but success of the parts.
                 self.assertIn("applicant-account", left)
+
+    def test_the_two_windows_native_jobs_divide_the_tests_between_them(self):
+        tests = "      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked -- "
+        first = self.jobs["windows-arm64"]
+        second = self.jobs["windows-arm64-campaign-materials-tests"]
+        self.assertEqual(re.findall(rf"(?m)^{tests}(.*)$", first), ["--skip 'campaign_materials::'"])
+        self.assertEqual(re.findall(rf"(?m)^{tests}(.*)$", second), ["'campaign_materials::'"])
+        # Apart from that choice and what follows it, both build and start the tests in the same way.
+        self.assertEqual(first.split("      # The campaign materials tests")[0],
+                         second.split("      # Exactly the tests which")[0])
+
+    def test_each_windows_check_stands_in_one_job(self):
+        steps = "".join(block for name, block in self.jobs.items() if name in PARTS["windows"])
+        cargo = "cargo {} --manifest-path src-tauri/{}Cargo.toml"
+        panta, pdf = "crates/panta-source/", "crates/pdf-document/"
+        for command in ("run: npm run check\n", "run: npm test\n",
+                        cargo.format("fmt", "") + " --all --check\n",
+                        cargo.format("clippy", "") + " --workspace --locked --all-targets -- -D warnings\n",
+                        cargo.format("fmt", panta) + " --check\n",
+                        cargo.format("clippy", panta) + " --locked --all-targets -- -D warnings\n",
+                        cargo.format("test", panta) + " --locked\n",
+                        cargo.format("test", pdf) + " --locked\n",
+                        "python -B tests/application-delivery/check_windows_campaign_journeys.py\n",
+                        "test_windows_campaign_journeys.py\n",
+                        "run: ./tests/application-delivery/installed-process-close.test.ps1\n",
+                        "run: ./tests/application-delivery/worker_start_evidence.test.ps1\n",
+                        "run: ./tests/application-delivery/worker_task_properties.test.ps1\n"):
+            with self.subTest(command=command):
+                self.assertEqual(steps.count(command), 1)
+
+    def test_no_windows_check_is_switched_off_or_allowed_to_fail(self):
+        self.assertNotIn("continue-on-error", self.workflow)
+        windows = {name for name, block in self.jobs.items() if re.search(r"(?m)^    runs-on: windows-", block)}
+        self.assertEqual(windows, PARTS["windows"])
+        for name in sorted(windows):
+            with self.subTest(job=name):
+                self.assertNotRegex(self.jobs[name], r"(?m)^(?:      - |        )if:")
 
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]

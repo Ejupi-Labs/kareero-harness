@@ -91,7 +91,13 @@ class HistoricalJobs(unittest.TestCase):
                 self.assertIn(f"    needs: {asking}\n", found[name])
                 self.assertIn(f"!cancelled() && needs.{asking}.outputs.needed != 'false' &&", found[name])
                 self.assertIn("needed: ${{ steps.choose.outputs.needed }}", found[asking])
-                self.assertIn(" ".join(paths) + ' >> "$GITHUB_OUTPUT"', found[asking])
+                self.assertIn("          fetch-depth: 2\n", found[asking])
+                self.assertIn("        id: choose\n", found[asking])
+                # The first parent of the pull request's merge, and nothing to compare with otherwise.
+                self.assertIn("          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}\n",
+                              found[asking])
+                self.assertIn('          python3 -I tools/job_needed.py --base "$BASE" --head HEAD \\\n'
+                              "            " + " ".join(paths) + ' >> "$GITHUB_OUTPUT"\n', found[asking])
 
 
 if __name__ == "__main__":

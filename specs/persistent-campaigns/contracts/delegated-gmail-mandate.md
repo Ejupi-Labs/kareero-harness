@@ -125,7 +125,7 @@ Run the same loopback discovery, official reader, matching, worker and MIME rece
 
 ## Windows workspace regression
 
-The existing Windows ARM64 Checks job runs the controlled network journey after the locked workspace tests. It asks Cargo for the test artifacts from that same workspace, profile, target and feature selection with `--no-run`. Select the single application library test executable by its Cargo package, manifest, library target and test profile. Check that the selected file exists under the active target directory. Missing, ambiguous or out-of-directory artifacts fail the job.
+The Windows ARM64 Checks job `windows-arm64-campaign-materials-tests` runs the controlled network journey after the campaign materials tests of the locked workspace; [the other workspace tests run in the job beside it](../../divide-the-windows-checks/spec.md). It asks Cargo for the test artifacts from that same workspace, profile, target and feature selection with `--no-run`. Select the single application library test executable by its Cargo package, manifest, library target and test profile. Check that the selected file exists under the active target directory. Missing, ambiguous or out-of-directory artifacts fail the job.
 
 Run the versioned network driver with `--journey all`. It creates a new temporary profile for each of the individual, delegated and new-employer cases, exercises acceptance and a lost acknowledgement against its loopback receiver, and verifies each case in a fresh native process. Preserve the resulting synthetic JSON and show each outcome and its restart request count in the job. A Cargo error, a failed journey, or missing evidence fails the same job. The installed GUI verification has its own explicit build and checks.
 

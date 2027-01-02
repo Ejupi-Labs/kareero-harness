@@ -14,8 +14,24 @@ name=${0##*/}
 if [[ $name == sudo ]]; then exec "$@"; fi
 if [[ $name == timeout ]]; then echo "limit $2" >> "$CALLS"; shift 2; exec "$@"; fi
 kind=install
-for word in "$@"; do case $word in update) kind=update ;; --download-only) kind=download ;; esac; done
+strict=no
+chosen=0
+for word in "$@"; do
+  case $word in
+    update) kind=update ;;
+    --download-only) kind=download ;;
+    APT::Update::Error-Mode=any) strict=yes ;;
+    Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources | Dir::Etc::SourceParts=-) chosen=$((chosen + 1)) ;;
+  esac
+done
+# Both options together: the other lists of the computer are read unless they are left out.
+if (( chosen != 2 )); then
+  echo other-lists >> "$CALLS"
+  [[ $kind != update || $OTHER_LIST_DOWN != yes || $strict == no ]] || exit 1
+fi
 echo "$kind" >> "$CALLS"
+# Like apt-get: without this option an update with a list which could not be read still succeeds.
+if [[ $kind == update && $strict == no ]]; then exit 0; fi
 left=$(grep -c "^$kind$" "$CALLS")
 [[ $kind != "$FAILING" ]] || (( left > FAILURES ))
 """
@@ -23,7 +39,7 @@ left=$(grep -c "^$kind$" "$CALLS")
 
 @unittest.skipUnless(sys.platform == "linux", "The script installs Linux packages.")
 class InstallPackages(unittest.TestCase):
-    def run_script(self, failing="", failures=0):
+    def run_script(self, failing="", failures=0, other_list_down="no"):
         with tempfile.TemporaryDirectory() as folder:
             for name in ("sudo", "timeout", "apt-get"):
                 path = Path(folder, name)
@@ -31,13 +47,19 @@ class InstallPackages(unittest.TestCase):
                 path.chmod(0o700)
             calls = Path(folder, "calls")
             environment = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], CALLS=str(calls),
-                               FAILING=failing, FAILURES=str(failures))
+                               FAILING=failing, FAILURES=str(failures),
+                               OTHER_LIST_DOWN=other_list_down)
             result = subprocess.run(["bash", str(SCRIPT), "invented-package"], env=environment,
                                     capture_output=True, timeout=30)
             return result.returncode, calls.read_text(encoding="utf-8").splitlines()
 
     def test_downloads_are_limited_and_the_installation_is_not(self):
         self.assertEqual(self.run_script(), (0, ["limit 5m", "update", "limit 5m", "download", "install"]))
+
+    def test_only_the_lists_of_ubuntu_are_read(self):
+        code, calls = self.run_script(other_list_down="yes")
+        self.assertEqual(code, 0)
+        self.assertNotIn("other-lists", calls)
 
     def test_one_failed_download_is_tried_again(self):
         for failing in ("update", "download"):

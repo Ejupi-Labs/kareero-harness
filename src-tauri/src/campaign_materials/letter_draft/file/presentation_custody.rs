@@ -191,8 +191,17 @@ mod platform {
             let directory = open_directory(root)?;
             let named_materials = open_leaf(&directory, MATERIALS)?.ok_or(Error::StaleEvidence)?;
             let named_documents = open_leaf(&directory, DOCUMENTS)?;
+            // As the document store answers: a first save which did not finish
+            // counts as absent. The file itself is still held and compared.
+            let saved = existing.filter(|_| {
+                !crate::career_document_db::unfinished_first_save(
+                    root,
+                    DOCUMENTS,
+                    crate::career_document_db::StoreKind::Documents,
+                )
+            });
             if materials != expected
-                || documents != existing
+                || documents != saved
                 || identity(&directory, true)? != profile
                 || identity(&named_materials, false)? != expected.1
                 || named_documents
@@ -256,6 +265,48 @@ mod tests {
     use super::*;
     use rusqlite::{Connection, ErrorCode};
     use std::{env, fs, os::unix::fs::OpenOptionsExt, process::Command, time::Duration};
+
+    #[test]
+    fn a_stopped_first_document_save_can_be_presented_and_its_file_is_still_watched() {
+        for journal in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let create = |name: &str| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(root.join(name))
+                    .unwrap()
+            };
+            let materials = crate::campaign_materials::FILE;
+            create(materials);
+            create(crate::career_documents::FILE);
+            if journal {
+                // A journal which SQLite had not synced yet.
+                std::io::Write::write_all(
+                    &mut create("career-documents.sqlite3-journal"),
+                    &[0; 512],
+                )
+                .unwrap();
+            }
+            let material = crate::store_file::StoreFile::bind(root, materials, true)
+                .unwrap()
+                .witness()
+                .unwrap();
+            let documents = crate::career_documents::DocumentStore::new(root)
+                .identity()
+                .unwrap();
+            assert_eq!(documents, None);
+            let custody = PhysicalCustody::capture(root).unwrap();
+            custody.verify(root, material, documents).unwrap();
+            fs::remove_file(root.join(crate::career_documents::FILE)).unwrap();
+            assert!(matches!(
+                custody.verify(root, material, documents),
+                Err(Error::StaleEvidence)
+            ));
+        }
+    }
 
     #[test]
     fn rechecking_the_presented_files_preserves_the_original_sqlite_writer_reservation() {
