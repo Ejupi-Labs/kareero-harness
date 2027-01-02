@@ -141,7 +141,9 @@ async fn decision<R: tauri::Runtime>(
     + Send
     + 'static,
 ) -> Result<Decision, Failure> {
+    let turn = entries.company_turn().await.map_err(|_| Failure::Busy)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
         let result = operation(&entries, &window).and_then(|checked| match checked {
             super::super::company_follow::FollowCheck::Receipt(receipt) => {
                 entries.publish_company_decision(&window, entry, review, receipt)
@@ -204,6 +206,7 @@ pub(crate) async fn check_company_follow<R: tauri::Runtime>(
 }
 
 async fn passive<T: Send + 'static, R: tauri::Runtime>(
+    turn: super::super::super::company_turn::Turn,
     window: WebviewWindow<R>,
     entries: Arc<Entries>,
     entry: Uuid,
@@ -211,6 +214,7 @@ async fn passive<T: Send + 'static, R: tauri::Runtime>(
     read: impl FnOnce(&Entries, &WebviewWindow<R>) -> Result<T, Unavailable> + Send + 'static,
 ) -> Result<T, Failure> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
         let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
         entries
             .with_company_records(&caller, entry, |rows| {
@@ -230,7 +234,9 @@ pub(crate) async fn check_saved_company_follow<R: tauri::Runtime>(
     request: Request<'_>,
 ) -> Result<Decision, Failure> {
     let input = decode::<Selected>(window.label(), request.body())?;
+    let turn = state.company_turn().await.map_err(|_| Failure::Busy)?;
     passive(
+        turn,
         window,
         Arc::clone(&state),
         input.entry,
@@ -248,12 +254,19 @@ pub(crate) async fn read_followed_company<R: tauri::Runtime>(
 ) -> Result<CompanyEvidence, Failure> {
     let input = decode::<Selected>(window.label(), request.body())?;
     let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    // A selection made while another command runs would withdraw what that
+    // command works on.
+    let turn = state.company_turn().await.map_err(|_| Failure::Busy)?;
+    if Caller::from_window(&window).map_err(|_| StaleParent)? != caller {
+        return Err(StaleParent);
+    }
     // Reserve the selection before scheduling database work. The previous
     // worker must never publish over a later selection of the same employer.
     let key = state
         .select_company_detail(&caller, input)
         .map_err(|_| StaleParent)?;
     passive(
+        turn,
         window,
         Arc::clone(&state),
         key.entry,
@@ -270,7 +283,9 @@ pub(crate) async fn read_followed_company_history<R: tauri::Runtime>(
     request: Request<'_>,
 ) -> Result<EarlierObservations, Failure> {
     let input = decode::<HistoryPage>(window.label(), request.body())?;
+    let turn = state.company_turn().await.map_err(|_| Failure::Busy)?;
     passive(
+        turn,
         window,
         Arc::clone(&state),
         input.entry,
@@ -301,9 +316,10 @@ pub(crate) async fn open_company_source_website<R: tauri::Runtime>(
     request: Request<'_>,
 ) -> Result<WebsiteDecision, Failure> {
     let key = decode::<EvidenceKey>(window.label(), request.body())?;
+    let turn = state.company_turn().await.map_err(|_| Failure::Busy)?;
     let entries = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        match entries.open_official_page_with(&window, key, webbrowser::open) {
+        match entries.open_official_page_in_turn(&window, key, turn, webbrowser::open) {
             Ok(reply) => Ok(reply),
             Err(_) if failure(&window, &entries, key.entry) == StaleParent => Err(StaleParent),
             Err(_) => Ok(WebsiteDecision::UNCONFIRMED),

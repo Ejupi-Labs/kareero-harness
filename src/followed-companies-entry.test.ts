@@ -2618,6 +2618,45 @@ it('retries only with the exact frozen reason and one fresh choice from the orig
   expect(call.mock.calls.filter(([name]) => name === 'review_company_source')).toHaveLength(1);
 });
 
+it('gives the fields back, and offers the same retry again, when a follow waited too long', async () => {
+  const review = id(22), choice = id(61), reason = 'Rail opportunities';
+  const busy = 'Kareero was still busy with your previous step, so this one was not started. Try again in a moment.';
+  let submissions = 0;
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review, goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow':
+        // The native command which never got its turn is rejected with this word.
+        if (++submissions === 1 || submissions === 3) throw 'busy';
+        return submissions === 2 ? { status: 'unconfirmed' } : { status: 'saved', company: railCompany };
+      case 'check_company_follow': return { status: 'not_saved', retry: choice };
+      case 'read_followed_company': return detail;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  const { url, reasonField } = await openUnconfirmedCompanyFollow(call, reason, 'Follow company');
+  await vi.waitFor(() => expect(root.textContent).toContain(busy));
+  expect(url.readOnly || reasonField.readOnly).toBe(false);
+  expect(reasonField.value).toBe(reason);
+  expect(root.querySelector('[data-company-action="check"]:not([hidden])')).toBeNull();
+  expect(document.activeElement).toBe(companyButton('Follow company'));
+  companyButton('Follow company').click();
+  await vi.waitFor(() => expect(companyButton('Check this follow')).toBeTruthy());
+  companyButton('Check this follow').click();
+  await vi.waitFor(() => expect(companyButton('Retry follow')).toBeTruthy());
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(root.textContent).toContain(busy));
+  expect(url.readOnly && reasonField.readOnly).toBe(true);
+  expect(document.activeElement).toBe(companyButton('Retry follow'));
+  companyButton('Retry follow').click();
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
+  expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow').slice(2)).toEqual([
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: choice } }],
+    ['submit_company_follow', { input: { entry: id(3), review, reason, retry: choice } }],
+  ]);
+});
+
 it('withdraws a retry choice when Check supersedes it and preserves the later reading selection', async () => {
   const review = id(22), old = id(61), replacement = id(62);
   const next = deferred<unknown>();
@@ -3965,6 +4004,52 @@ async function openNoteForHeldSave() {
   const field = companyField<HTMLTextAreaElement>('Your private note', text);
   return { text, field, saveReply, renewal, actions, save: companyButton('Save note') };
 }
+
+// Neither a second press of the busy button nor Control moves anything.
+const stillKeys: [string, KeyboardEventInit][] = [
+  ['a second Return', {}], ['Control', { key: 'Control', code: 'ControlLeft' }],
+];
+
+it.each(stillKeys)('moves focus on after an ordinary note Save despite %s', async (_, keys) => {
+  const { saveReply, save, field } = await openNoteForHeldSave();
+  activateCompanyControlWithReturn(save);
+  await vi.waitFor(() => expect(field.readOnly).toBe(true));
+  companyReturn(save, {}, 'keyup');
+  if (companyReturn(save, keys) && !keys.key) save.click();
+  saveReply.resolve({ status: 'recorded', editor: id(452) });
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Edit note')));
+});
+
+it.each(stillKeys.flatMap(([name, keys]) => ['the pressed button', 'Close private note']
+  .map(on => [name, on, keys] as const)))(
+  'moves focus on after a note set up despite %s on %s', async (_, on, keys) => {
+    enableCompanyNotes();
+    const reply = deferred<unknown>();
+    const call = vi.fn<Invoke>(async (command, args) => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      if (command === 'visit_company_note') {
+        return (args?.input as { action: string }).action === 'set-up'
+          ? reply.promise : { status: 'set-up-again' };
+      }
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(companyButton('Set up private notes again')).toBeTruthy());
+    const button = pressPrivateNote('Set up private notes again');
+    let pressed = button;
+    if (on === 'Close private note') {
+      pressed = companyButton('Close private note');
+      pressed.focus();
+    }
+    if (companyReturn(pressed, keys) && !keys.key) pressed.click();
+    reply.resolve({ status: 'ready', editor: id(451), text: null });
+    await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Add note')));
+    expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toHaveLength(2);
+  },
+);
 
 it.each(['original submitter', 'canceled click and different submitter'] as const)(
   'binds the note Save across a native click checkpoint only for the %s', async mode => {
@@ -5343,6 +5428,79 @@ it.each(['unavailable', 'unconfirmed'] as const)(
     expect(kept().textContent).toBe('');
   });
 
+it.each([
+  ['not_saved', 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.'],
+  ['watch_limit', 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Nothing was saved or changed. Close some programs, then try again. Your introduction is still here.'],
+  ['busy', 'The draft was not saved. Nothing was changed. Your introduction is still here. Prepare it again to try once more.'],
+] as const)('prepares the kept words and CV again after a save answers %s', async (status, message) => {
+  let reads = 0, readable = true, short = false;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') {
+      return readable ? { ...beforeOfficialCheck, evidence: id(40 + ++reads) } : null;
+    }
+    return nativeCompanyRoute(command);
+  });
+  const visit = vi.fn<Invoke>(async (_, args) => {
+    const { operation } = args?.request as { operation: string };
+    // The native command which never got its turn is rejected with this word.
+    if (operation !== 'prepare' && status === 'busy') throw 'busy';
+    if (operation !== 'prepare') return { status };
+    return short ? { status: 'watch_limit' }
+      : { status: 'ready', requestId: id(33), head: 0, documents: [provided(31), provided(32)] };
+  });
+  await openCompanyDetail(call, railCompany, true, true, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  clickCompany('Prepare an open application');
+  const selected = () => root.querySelector<HTMLSelectElement>('[data-open-application] select')!;
+  await vi.waitFor(() => expect(selected().closest('[hidden]')).toBeNull());
+  selected().selectedIndex = 2;
+  // This DOM refreshes its selected options only after the tree changes.
+  selected().options[2].setAttribute('value', selected().options[2].value);
+  selected().dispatchEvent(new Event('change', { bubbles: true }));
+  const introduction = 'I would help with rail schedules.';
+  companyField<HTMLTextAreaElement>('Your introduction', introduction);
+  clickCompany('Review draft');
+  clickCompany('Save draft');
+  const panel = () => root.querySelector<HTMLElement>('[data-open-application]')!;
+  const said = () => panel().querySelector('[data-open-status]')!.textContent;
+  const kept = () => panel().querySelector('[data-open-refused-text]')!;
+  await vi.waitFor(() => expect(said()).toBe(message));
+  expect(kept().closest('[hidden]')).toBeNull();
+  expect(kept().textContent).toBe(introduction);
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  // A company which cannot be read leaves the words where they are.
+  readable = false;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(said()).toBe('Could not read the saved company evidence. Your introduction is still here. Try again.'));
+  expect(kept().textContent).toBe(introduction);
+  expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false');
+  // Leaving still asks, also when the company could not be read.
+  clickCompany('Back to company');
+  expect(panel().querySelector('[data-open-discard]:not([hidden])')?.textContent).toContain('was not saved and will be cleared');
+  clickCompany('Keep working');
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  // A shortage which lasts keeps them on the new page too.
+  readable = true;
+  short = true;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(said()).toContain('Close some programs, then try again.'));
+  await vi.waitFor(() => expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false'));
+  expect(kept().closest('[hidden]')).toBeNull();
+  expect(kept().textContent).toBe(introduction);
+  expect(document.activeElement).toBe(companyButton('Prepare again'));
+
+  short = false;
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Review draft'));
+  expect(panel().querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(introduction);
+  expect(selected().selectedOptions[0].textContent).toContain(id(32));
+  expect(visit.mock.calls.filter(([, args]) => (args?.request as { operation: string }).operation === 'save'))
+    .toHaveLength(1);
+});
+
 it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
   'explains why the private note is not offered at source %s', async checkStatus => {
     enableCompanyNotes();
@@ -5356,19 +5514,341 @@ it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
       .toContain('only while its official source is confirmed. A note you saved is kept.'));
   });
 
-it('says which profile cannot keep private notes when a note is unavailable', async () => {
+it('names the storage a profile lacks and offers nothing for it', async () => {
   enableCompanyNotes();
+  let answer = 'no-storage';
   const call = vi.fn<Invoke>(async command => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
     if (command === 'read_followed_company') return beforeOfficialCheck;
-    if (command === 'visit_company_note') return { status: 'unavailable' };
+    if (command === 'visit_company_note') return { status: answer };
     return nativeCompanyRoute(command);
   });
   await openCompanyDetail(call, railCompany, false);
   await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
   pressPrivateNote('Open private note');
-  await vi.waitFor(() => expect(root.querySelector('.private-experience')!.textContent)
-    .toContain('A Career profile confirmed with an earlier Kareero version cannot keep private notes yet.'));
-  expect(root.querySelector('.private-experience')!.textContent)
-    .toContain('closed while your first note was being saved, private notes can also stay unavailable');
+  const shown = () => root.querySelector('.private-experience')!.textContent;
+  await vi.waitFor(() => expect(shown()).toContain('This Career profile has no storage for private notes.'));
+  expect([...root.querySelectorAll('.private-experience button')].map(button => button.textContent))
+    .toEqual(['Close private note']);
+  answer = 'unavailable';
+  companyButton('Close private note').click();
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(shown()).toContain('The private note is unavailable.'));
+  expect(shown()).not.toContain('earlier Kareero version');
+  expect(shown()).not.toContain('first note was being saved');
 });
+
+type DraftReply = (operation: string) => unknown;
+const draftOperation = (args: unknown) => (args as { request: { operation: string } }).request.operation;
+const draftPanel = () => root.querySelector<HTMLElement>('[data-open-application]')!;
+const draftSaid = () => draftPanel().querySelector('[data-open-status]')!.textContent;
+const closedNote = () => root.querySelector('[data-company-closed-note]')?.textContent;
+const closedWords = () => root.querySelector<HTMLTextAreaElement>('[data-company-closed-words] textarea');
+const ready = () => ({ status: 'ready', requestId: id(33), head: 0, documents: [provided(31)] });
+const keptIntroduction = 'I would help with rail schedules.';
+const closedAfterShortage = 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. Then close some programs and open this goal again.';
+const closedWithoutWords = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.';
+
+/** Open a company whose reads and drafts answer as the test decides. */
+async function openDraftPage(draft: DraftReply, read: (count: number) => unknown = () => undefined,
+  other: (command: string) => unknown = () => undefined) {
+  let reads = 0;
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') {
+      const count = ++reads;
+      return await read(count) ?? { ...beforeOfficialCheck, evidence: id(40 + count) };
+    }
+    return other(command) ?? nativeCompanyRoute(command);
+  });
+  const visit = vi.fn<Invoke>(async (_, args) => await draft(draftOperation(args)));
+  await openCompanyDetail(call, railCompany, true, true, visit);
+  await vi.waitFor(() => expect(companyButton('Prepare an open application')).toBeTruthy());
+  return { call, visit };
+}
+
+async function saveIntroduction() {
+  clickCompany('Prepare an open application');
+  const select = () => draftPanel().querySelector('select')!;
+  await vi.waitFor(() => expect(select().closest('[hidden]')).toBeNull());
+  select().selectedIndex = 1;
+  // This DOM refreshes its selected options only after the tree changes.
+  select().options[1].setAttribute('value', select().options[1].value);
+  select().dispatchEvent(new Event('change', { bubbles: true }));
+  companyField<HTMLTextAreaElement>('Your introduction', keptIntroduction);
+  clickCompany('Review draft');
+  clickCompany('Save draft');
+}
+
+function expectClosedView(message: string) {
+  expect(closedNote()).toBe(message);
+  expect(root.querySelector('[data-open-application]')).toBeNull();
+  expect(root.querySelector('[data-company-reason]')).toBeNull();
+  expect(root.textContent).not.toContain(source.excerpt);
+  expect(() => companyButton('Prepare again')).toThrow();
+}
+
+function expectKeptWords() {
+  const field = closedWords()!;
+  expect(field.value).toBe(keptIntroduction);
+  expect(field.readOnly).toBe(true);
+  expect(document.activeElement).toBe(field);
+  expect([field.selectionStart, field.selectionEnd]).toEqual([0, keptIntroduction.length]);
+}
+
+function leaveClosedView() {
+  action('back-from-followed-companies').click();
+  expect(root.querySelector('[data-company-closed-discard]:not([hidden])')?.textContent).toContain('was not saved and will be cleared');
+  clickCompany('Keep working');
+  expectKeptWords();
+  action('back-from-followed-companies').click();
+  clickCompany('Discard local changes');
+  expect(closedWords()).toBeNull();
+  action('back-from-followed-companies').click();
+  expect(root.querySelector('[data-company-closed-note]')).toBeNull();
+}
+
+it('keeps the words and offers no new preparation when a refused save closed the visit', async () => {
+  await openDraftPage(operation => operation === 'prepare' ? ready() : { status: 'watch_limit_closed' });
+  await saveIntroduction();
+  await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+  expectClosedView(closedAfterShortage);
+  expectKeptWords();
+  leaveClosedView();
+});
+
+it('says to open the goal again when a shortage closed the visit before any words', async () => {
+  await openDraftPage(() => ({ status: 'watch_limit_closed' }));
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+  expectClosedView(closedWithoutWords);
+  expect(closedWords()).toBeNull();
+  expect(document.activeElement?.textContent).toBe(closedWithoutWords);
+  action('back-from-followed-companies').click();
+  expect(root.querySelector('[data-company-closed-note]')).toBeNull();
+});
+
+it.each(['preparation', 'read'] as const)(
+  'keeps the words when the visit is closed at the %s after Prepare again', async moment => {
+    let saved = false;
+    await openDraftPage(operation => {
+      if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+      return saved ? { status: 'watch_limit_closed' } : ready();
+    }, count => {
+      if (moment === 'read' && count > 1) throw 'stale_parent';
+      return undefined;
+    });
+    await saveIntroduction();
+    await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+    clickCompany('Prepare again');
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedAfterShortage);
+    expectKeptWords();
+    leaveClosedView();
+  });
+
+const closedUnsettled = 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.';
+
+/** A refused first save, then the same words prepared again up to the form. */
+async function prepareRefusedAgain(afterRefusal: DraftReply, other?: (command: string) => unknown) {
+  let refused = false;
+  await openDraftPage(operation => {
+    if (operation === 'prepare') return ready();
+    if (!refused) { refused = true; return { status: 'watch_limit' }; }
+    return afterRefusal(operation);
+  }, undefined, other);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Review draft'));
+}
+
+it.each(['save', 'check'] as const)(
+  'does not call prepared-again words unsaved when the %s of them closes the visit', async moment => {
+    await prepareRefusedAgain(operation => {
+      if (operation === moment) throw 'stale_parent';
+      return { status: 'unconfirmed' };
+    });
+    clickCompany('Review draft');
+    clickCompany('Save draft');
+    if (moment === 'check') {
+      await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Check saved draft'));
+      clickCompany('Check saved draft');
+    }
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedUnsettled);
+    expectKeptWords();
+    expect(root.querySelector('label[for="company-closed-introduction"]')!.textContent).toBe('Your introduction');
+    action('back-from-followed-companies').click();
+    expect(root.querySelector('[data-company-closed-discard]:not([hidden])')?.textContent)
+      .toContain('This clears your introduction from this page. Any draft already saved stays in Saved drafts.');
+    expect(root.textContent).not.toContain('not saved');
+  });
+
+it.each(['save', 'check'] as const)(
+  'keeps first-saved words and does not call them unsaved when the %s of them closes the visit', async moment => {
+    await openDraftPage(operation => {
+      if (operation === 'prepare') return ready();
+      if (operation === moment) throw 'stale_parent';
+      return { status: 'unconfirmed' };
+    });
+    await saveIntroduction();
+    if (moment === 'check') {
+      await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Check saved draft'));
+      clickCompany('Check saved draft');
+    }
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedUnsettled);
+    expectKeptWords();
+    expect(root.textContent).not.toContain('not saved');
+  });
+
+it('says that a preparation which waited too long was not started', async () => {
+  await openDraftPage(() => { throw 'busy'; });
+  clickCompany('Prepare an open application');
+  await vi.waitFor(() => expect(draftSaid()).toBe('Kareero was still busy with your previous step, so this one was not started. Try again in a moment.'));
+  expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false');
+});
+
+it.each(['form', 'review'] as const)(
+  'keeps prepared-again words as unsaved when the visit closes at the %s', async stage => {
+    enableCompanyNotes();
+    await prepareRefusedAgain(() => ready(), command => {
+      if (command === 'visit_company_note') throw 'stale_parent';
+      return undefined;
+    });
+    if (stage === 'review') clickCompany('Review draft');
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedAfterShortage.replace('Then close some programs and open', 'Then open'));
+    expect(closedWords()!.value).toBe(keptIntroduction);
+  });
+
+it.each(['form', 'review'] as const)(
+  'keeps first words which were never sent when the visit closes at the %s', async stage => {
+    enableCompanyNotes();
+    await openDraftPage(() => ready(), undefined, command => {
+      if (command === 'visit_company_note') throw 'stale_parent';
+      return undefined;
+    });
+    clickCompany('Prepare an open application');
+    const select = () => draftPanel().querySelector('select')!;
+    await vi.waitFor(() => expect(select().closest('[hidden]')).toBeNull());
+    companyField<HTMLTextAreaElement>('Your introduction', keptIntroduction);
+    if (stage === 'review') {
+      select().selectedIndex = 1;
+      // This DOM refreshes its selected options only after the tree changes.
+      select().options[1].setAttribute('value', select().options[1].value);
+      select().dispatchEvent(new Event('change', { bubbles: true }));
+      clickCompany('Review draft');
+    }
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(closedNote()).toBeTruthy());
+    expectClosedView(closedAfterShortage.replace('Then close some programs and open', 'Then open'));
+    expectKeptWords();
+    leaveClosedView();
+  });
+
+it('offers the read at once when words are discarded while a later page reads the company', async () => {
+  const held = deferred<unknown>();
+  let saved = false;
+  await openDraftPage(operation => {
+    if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+    return saved ? { status: 'watch_limit' } : ready();
+  }, count => count === 3 ? held.promise : undefined);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()?.endsWith('Close some programs, then try again.')).toBe(true));
+  await vi.waitFor(() => expect(companyButton('Prepare again').getAttribute('aria-disabled')).toBe('false'));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()).toBe('Reading saved company evidence…'));
+  clickCompany('Go back to the list');
+  clickCompany('Discard local changes');
+  expect(draftSaid()).toBe('Read saved company evidence again before preparing another draft.');
+  const read = companyButton('Read saved company evidence');
+  expect(read.hidden).toBe(false);
+  expect(document.activeElement).toBe(read);
+  held.resolve({ ...beforeOfficialCheck, evidence: id(60) });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(read.isConnected).toBe(true);
+  clickCompany('Read saved company evidence');
+  await vi.waitFor(() => expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false'));
+});
+
+it('says that a private note comes first and reads nothing', async () => {
+  enableCompanyNotes();
+  let saved = false;
+  const page = await openDraftPage(operation => {
+    if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+    return saved ? { status: 'watch_limit' } : ready();
+  }, () => undefined, command => command === 'visit_company_note'
+    ? { status: 'ready', editor: id(451), text: null } : undefined);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()?.endsWith('Close some programs, then try again.')).toBe(true));
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', 'Ask about the night shift.');
+  const reads = () => page.call.mock.calls.filter(([command]) => command === 'read_followed_company').length;
+  const before = reads();
+  clickCompany('Prepare again');
+  await Promise.resolve();
+  expect(draftSaid()).toBe('Save or discard your private note first, then choose Prepare again. Your introduction is still here.');
+  expect(reads()).toBe(before);
+  expect(draftPanel().querySelector('[data-open-refused-text]')!.textContent).toBe(keptIntroduction);
+});
+
+it('offers to read the company again after a failed read, also after the words are discarded', async () => {
+  let saved = false;
+  const page = await openDraftPage(operation => {
+    if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+    return saved ? { status: 'watch_limit' } : ready();
+  }, count => count === 3 ? 'unreadable' : undefined);
+  await saveIntroduction();
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()?.endsWith('Close some programs, then try again.')).toBe(true));
+  clickCompany('Prepare again');
+  await vi.waitFor(() => expect(draftSaid()).toContain('Could not read the saved company evidence.'));
+  const read = () => companyButton('Read saved company evidence');
+  expect(read().hidden).toBe(false);
+  expect(read().getAttribute('aria-disabled')).toBeNull();
+  clickCompany('Back to company');
+  clickCompany('Discard local changes');
+  expect(draftSaid()).toBe('Read saved company evidence again before preparing another draft.');
+  expect(document.activeElement).toBe(read());
+  const prepares = page.visit.mock.calls.length;
+  clickCompany('Read saved company evidence');
+  await vi.waitFor(() => expect(companyButton('Prepare an open application').getAttribute('aria-disabled')).toBe('false'));
+  expect(page.visit.mock.calls.length).toBe(prepares);
+});
+
+it.each(['preparation', 'read'] as const)(
+  'does not bring back words discarded while the %s after Prepare again runs', async moment => {
+    const held = deferred<unknown>();
+    let saved = false;
+    await openDraftPage(operation => {
+      if (operation === 'save') { saved = true; return { status: 'watch_limit' }; }
+      return saved && moment === 'preparation' ? held.promise : ready();
+    }, count => moment === 'read' && count === 2 ? held.promise : undefined);
+    await saveIntroduction();
+    await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Prepare again')));
+    clickCompany('Prepare again');
+    await vi.waitFor(() => expect(draftSaid()).toBe(moment === 'read'
+      ? 'Reading saved company evidence…' : 'Checking the official invitation and your CVs…'));
+    // Leaving the company page asks, also while this runs.
+    clickCompany('Go back to the list');
+    clickCompany('Discard local changes');
+    held.resolve(moment === 'read' ? { ...beforeOfficialCheck, evidence: id(60) } : ready());
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(draftPanel().querySelector('textarea')!.value).toBe('');
+    expect(draftPanel().querySelector('[data-open-refused-text]')!.textContent).toBe('');
+    expect(draftPanel().querySelector('[data-open-stage="editing"]')!.hasAttribute('hidden')).toBe(true);
+    expect(draftSaid()).not.toContain('still here');
+  });

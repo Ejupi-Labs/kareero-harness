@@ -56,6 +56,9 @@ CASES["writing-return"] = (WRITING + "writing_command::restart::"
                            "lost_writing_reply_recovers_the_original_source_after_writer_exit")
 CHECKS.update({name: "KAREERO_WRITING_CHECK " + name for name in (*SETUP, *COEXISTENCE, *COMMANDS)})
 CHECKS["writing-return"] = "KAREERO_WRITING_CHECK fresh-reader confirmed=1 sources=1"
+WRITING_FACTS = "each_fact_of_the_writing_pair_refuses_in_its_own_answer"
+CASES[WRITING_FACTS] = WRITING + "store_initialization::" + WRITING_FACTS
+CHECKS[WRITING_FACTS] = "KAREERO_WRITING_CHECK " + WRITING_FACTS
 LETTER_CUSTODY = (
     "writing_claim_orders_withdrawal_and_reopens_the_original_source_without_effects",
     "writing_claim_refuses_crossed_request_proof_and_owner_before_releasing_any_historical_body",
@@ -97,7 +100,8 @@ PERSONAL_LETTERS = {
     "campaign_materials::letter_draft::tests::local_access::": (
         "a_saved_personal_letter_and_its_edit_are_named_and_refused_for_sending",
         "a_personal_letter_and_its_edit_end_with_the_details_which_are_no_input_of_its_preparation",
-        "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",),
+        "a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept",
+        "a_new_personal_letter_takes_the_saved_details_and_none_which_cannot_be_read",),
     "campaign_materials::letter_draft::tests::packet_letters_together::personal::": (
         "many_personal_letters_are_read_under_one_applicant_check_and_a_changed_one_alone",
         "an_applicant_who_changes_during_the_read_releases_no_personal_letter",
@@ -149,6 +153,7 @@ COMPANY_WRITES = (
     "competing_follow_reviews_preserve_one_original_and_its_private_reason",
     "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
     "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
+    "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -159,6 +164,11 @@ SOURCE_PROCESS_CASES = (
     "source_check_rejects_stale_evidence_held_by_another_process",
     "first_source_check_can_commit_before_a_later_check",
 )
+COMPANY_PAGE_FACTS = "each_fact_of_a_company_page_guard_refuses_in_its_own_answer"
+NOTE_EDITOR_FACTS = "each_fact_of_a_note_editor_refuses_in_its_own_answer"
+PAGE_SAVE_FACTS = "each_fact_of_a_company_page_save_refuses_in_its_own_answer"
+WATCH_SHORTAGE = "a_shortage_of_file_watches_says_what_was_written"
+TURNS = "a_company_command_which_arrives_during_another_waits_its_turn"
 SELECTED_EMPLOYER = "only_the_selected_company_can_be_excluded_and_restored_under_the_original_goal"
 COLD_EMPLOYER = "KAREERO_EMPLOYER_STORE_CHECK cold=1 originals=3 active=1 closed=1"
 SOURCE_CHECKS = {
@@ -169,9 +179,16 @@ SOURCE_CHECKS = {
         "KAREERO_COMPANY_SHELF_CHECK source same=1 roundtrip=1",
     **{name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in SOURCE_PROCESS_CASES},
     NAMED_PAGE: "KAREERO_COMPANY_SHELF_CHECK source named=1 withdrawn=1",
+    COMPANY_PAGE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + COMPANY_PAGE_FACTS,
+    NOTE_EDITOR_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + NOTE_EDITOR_FACTS,
+    PAGE_SAVE_FACTS: "KAREERO_COMPANY_WRITE_CHECK " + PAGE_SAVE_FACTS,
+    WATCH_SHORTAGE: "KAREERO_COMPANY_WRITE_CHECK " + WATCH_SHORTAGE,
+    TURNS: "KAREERO_COMPANY_WRITE_CHECK " + TURNS,
 }
 CASES.update({name: SOURCE_OWNER + ("processes::" if name in SOURCE_PROCESS_CASES else "") + name
               for name in SOURCE_CHECKS})
+CASES.update({name: SOURCE_OWNER + "held_pair::" + name
+              for name in (COMPANY_PAGE_FACTS, NOTE_EDITOR_FACTS, PAGE_SAVE_FACTS, WATCH_SHORTAGE, TURNS)})
 CHECKS.update(SOURCE_CHECKS)
 COMPANY_CASES = (*COMPANY_SHELF, *COMPANY_WRITES, *SOURCE_CHECKS)
 DISCOVERY_FEATURE = "protected-employer-discovery"
@@ -204,13 +221,27 @@ PRIVATE_EXPERIENCE_CASES = (
     "private_experience_first_save_and_editor_revisions_are_independent",
     "private_experience_missing_or_substituted_witness_never_provisions",
     "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
+    "private_note_set_up_completes_every_stop_of_a_first_save",
+    "private_note_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_note_save_is_finished_only_by_the_person",
+    "private_note_set_up_is_never_offered_for_a_store_it_cannot_prove",
 )
 EXPERIENCE_OWNER = "applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::tests::"
 CASES.update({name: EXPERIENCE_OWNER + name for name in PRIVATE_EXPERIENCE_CASES})
 CHECKS.update({name: "KAREERO_PRIVATE_EXPERIENCE_CHECK " + name for name in PRIVATE_EXPERIENCE_CASES})
-EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+REPORT_STOPPED_CASES = (
+    "report_set_up_completes_every_stop_of_a_first_save",
+    "report_set_up_completes_a_stopped_first_transaction",
+    "a_stopped_later_report_save_is_finished_only_by_the_person",
+    "report_set_up_is_never_offered_for_a_store_it_cannot_prove",
+)
+REPORT_STOPPED_OWNER = "saved_goal_entries::application_history::tests::stopped_reports::"
+CASES.update({name: REPORT_STOPPED_OWNER + name for name in REPORT_STOPPED_CASES})
+CHECKS.update({name: "KAREERO_REPORT_STOPPED_CHECK " + name for name in REPORT_STOPPED_CASES})
+EXACT_OWNER_CASES = (*OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES, *REPORT_STOPPED_CASES)
 REINSTATEMENT_TRANSACTION = "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision"
-RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES)
+RETIRED_VISITS = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, *OPTED_IN_CASES, *PRIVATE_EXPERIENCE_CASES,
+                  *REPORT_STOPPED_CASES)
 COMPOUND_EMPLOYER_CASES = (SELECTED_EMPLOYER, REINSTATEMENT_TRANSACTION, ENROLLED_DISCOVERY, *CAMPAIGN_CASES)
 ENROLLED_EMPLOYER_CASES = (
     "the_unused_employer_owner_survives_review_without_creating_a_policy",
@@ -222,6 +253,9 @@ EMPLOYER_TRANSACTION_CASES = {
     "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
     "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
     REINSTATEMENT_TRANSACTION: "transaction_tests",
+    "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
+    "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start":
+        "transaction_tests",
 }
 EMPLOYER_STORAGE = (*ENROLLED_EMPLOYER_CASES, *EMPLOYER_TRANSACTION_CASES)
 COMPANY_FAILURE_CASES = (*COMPANY_CASES, *EMPLOYER_TRANSACTION_CASES, *OPTED_IN_CASES)
@@ -239,6 +273,7 @@ REPORT_STORAGE = (
     "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
     "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
     "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
+    "each_fact_of_a_first_report_save_refuses_in_its_own_answer",
 )
 CASES.update({name: REPORT_OWNER + name for name in REPORT_STORAGE})
 CHECKS.update({name: "KAREERO_REPORT_STORAGE_CHECK " + name for name in REPORT_STORAGE})
@@ -330,6 +365,8 @@ COMPANY_PANIC_SOURCES = {
     "src/saved_goal_entries/application_history/tests.rs": ("report-fixture", 1200, ("company-existing",)),
     "src/saved_goal_entries/application_history/tests/report_revisions_visit.rs":
         ("report-revisions", 512, ("company-existing",)),
+    "src/saved_goal_entries/feature/company_records/employer_tests/renumbered_visit/overlapping_visit.rs":
+        ("company-turn", 512, (TURNS,)),
 }
 
 EMPLOYER_RETURN_PANIC_SOURCES = {
@@ -425,6 +462,7 @@ SAVE_ACCOUNT = {
         "revise_withdraw_and_replay_keep_original_outcomes_separate_from_current_head",
     ),
     WRITING + "store_initialization::direction_history::finish_interrupted::": (
+        "finishing_keeps_a_journal_beside_an_emptied_database",
         "finishing_refuses_a_database_that_the_history_does_not_describe",
         "finishing_that_stops_again_can_be_repeated",
         "history_entry_cut_short_by_a_failed_write_is_finished",
@@ -566,6 +604,7 @@ CHECK_SIGNALS = ("KAREERO_ACCOUNT_CHECK", "KAREERO_WRITING_CHECK", "KAREERO_LOCA
                  "KAREERO_EMPLOYER_STORE_CHECK",
                  "KAREERO_COMPANY_SHELF_CHECK", "KAREERO_COMPANY_WRITE_CHECK",
                  "KAREERO_ACCEPTED_CAMPAIGN_MAIL_CHECK", "KAREERO_PRIVATE_EXPERIENCE_CHECK",
+                 "KAREERO_REPORT_STOPPED_CHECK",
                  DISCOVERY_CONFIRMED, *CAMPAIGN_MARKERS.values())
 REPORT_EVIDENCE = "ordinary-report-receipts.json"
 WRITING_EVIDENCE = "writing-direction-restart-evidence.json"
@@ -1256,6 +1295,8 @@ def invoke(binary, directory, environment, arguments):
     editor = visit_arguments("report-editor")
     # One case records, reads, changes and reads again in its child.
     renumbered = visit_arguments("recorded_applications_are_read_and_changed_after_the_disk_is_renumbered")
+    page_saves = visit_arguments(PAGE_SAVE_FACTS)
+    shortage = visit_arguments(WATCH_SHORTAGE)
     limit = 120
     if arguments == combined:
         limit = 360
@@ -1263,6 +1304,9 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
+    elif arguments in (page_saves, shortage):
+        # Every refused save opens its own visit, so these cases run long.
+        limit = 240
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and
@@ -1278,6 +1322,12 @@ def invoke(binary, directory, environment, arguments):
             finally:
                 print(f"Applicant proof elapsed {case} {time.monotonic() - started:.3f}s", flush=True)
         if case is not None:
+            if case in REPORT_STOPPED_CASES:
+                # Each stop needs a new History entry and a new report save.
+                limit = 540
+            elif case == "private_note_set_up_completes_every_stop_of_a_first_save":
+                # Every stop is completed, used and read again.
+                limit = 360
             return employer_visit([str(binary), *arguments], directory, environment, limit)
     return subprocess.run(
         [str(binary), *arguments], cwd=directory, env=environment, check=True, timeout=limit,
@@ -1426,9 +1476,9 @@ def prove_history_cases(home, binary):
 # they name every case exactly once.
 PART_CASES = {
     "records": ("two-goals", "fresh-reader", "late-names", *COMMANDS, *SETUP, *COEXISTENCE,
-                "writing-return", *LOCAL_LETTER_CASES,
+                "writing-return", WRITING_FACTS, *LOCAL_LETTER_CASES,
                 *(name for names in (*RENUMBERED.values(), *PERSONAL_LETTERS.values()) for name in names),
-                *REPORT_STORAGE),
+                *REPORT_STORAGE, *REPORT_STOPPED_CASES),
     "company": (*(case for case in COMPANY_CASES if case != SELECTED_EMPLOYER), *PRIVATE_EXPERIENCE_CASES),
     "employer": (SELECTED_EMPLOYER, *EMPLOYER_STORAGE),
     "history": (*REPORT_RETURN, *ACCEPTED_RETURN),

@@ -2,7 +2,7 @@
 //! The live editor retains a selector and revisions, never the applicant's words.
 use super::*;
 use crate::applicant_enrollment_bootstrap::linux::anchor::report_store::experience_store::{
-    self as notes, Change, CommitOutcome, Current,
+    self as notes, Change, CommitOutcome, Current, Stopped,
 };
 use request::opaque;
 use selectors::NoteRowKey;
@@ -56,6 +56,20 @@ pub(super) enum NoteAction {
         editor: Uuid,
         location: Location,
     },
+    /// Complete a first save which stopped, then read the note again.
+    SetUp {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        evidence: Uuid,
+    },
+    /// Undo a later save which stopped, then read the note again.
+    FinishSave {
+        #[serde(deserialize_with = "opaque")]
+        entry: Uuid,
+        #[serde(deserialize_with = "opaque")]
+        evidence: Uuid,
+    },
 }
 
 impl NoteAction {
@@ -65,13 +79,17 @@ impl NoteAction {
             | Self::OpenHistory { entry, .. }
             | Self::Save { entry, .. }
             | Self::Remove { entry, .. }
-            | Self::Check { entry, .. } => *entry,
+            | Self::Check { entry, .. }
+            | Self::SetUp { entry, .. }
+            | Self::FinishSave { entry, .. } => *entry,
         }
     }
 
     fn location(&self) -> Location {
         match self {
-            Self::OpenCompany { .. } => Location::Company,
+            Self::OpenCompany { .. } | Self::SetUp { .. } | Self::FinishSave { .. } => {
+                Location::Company
+            }
             Self::OpenHistory { .. } => Location::History,
             Self::Save { location, .. }
             | Self::Remove { location, .. }
@@ -88,16 +106,32 @@ impl NoteAction {
 
     pub(super) fn access(&self) -> WritingAccess {
         match self {
-            Self::Save { .. } | Self::Remove { .. } => WritingAccess::Write,
+            Self::Save { .. }
+            | Self::Remove { .. }
+            | Self::SetUp { .. }
+            | Self::FinishSave { .. } => WritingAccess::Write,
             _ => WritingAccess::Read,
+        }
+    }
+
+    /// The company and current source whose review this request needs.
+    fn company_source(&self) -> Option<(Uuid, Uuid)> {
+        match self {
+            Self::OpenCompany { entry, evidence }
+            | Self::SetUp { entry, evidence }
+            | Self::FinishSave { entry, evidence } => Some((*entry, *evidence)),
+            _ => None,
         }
     }
 }
 
 enum Target {
-    /// Editors of the same shown detail share one review and its file watchers.
+    /// Editors and the open application of the same shown detail share one
+    /// review and its file watchers.
     Company(Arc<SavedEmployerReview>),
     History(NoteRowKey),
+    /// Its time ran out. It holds nothing and only waits to be answered.
+    Ended(Location),
 }
 
 impl Target {
@@ -105,6 +139,7 @@ impl Target {
         match self {
             Self::Company(_) => Location::Company,
             Self::History(_) => Location::History,
+            Self::Ended(location) => *location,
         }
     }
 }
@@ -133,35 +168,35 @@ pub(super) struct Editors(VecDeque<Editor>);
 
 impl Editors {
     /// A change whose editor ran out of time is refused while its key is still
-    /// unused, so it is known that nothing was written.
-    fn lapsed(&self, action: &NoteAction, now: Instant) -> bool {
+    /// unused, so it is known that nothing was written. The editor is dropped
+    /// with that answer.
+    fn answer_lapsed(&mut self, action: &NoteAction, now: Instant) -> bool {
         let (NoteAction::Save { editor, .. } | NoteAction::Remove { editor, .. }) = action else {
             return false;
         };
-        self.0.iter().any(|held| {
+        let lapsed = self.0.iter().position(|held| {
             held.expires <= now
                 && held.editing.key == *editor
                 && held.target.location() == action.location()
-        })
-    }
-
-    /// Drop editors whose time ran out or whose company is no longer shown.
-    pub(super) fn release(&mut self, shown: impl Fn(&SavedEmployerReview) -> bool) {
-        let now = Instant::now();
-        self.0.retain(|held| {
-            held.expires > now
-                && match &held.target {
-                    Target::Company(review) => shown(review),
-                    Target::History(_) => true,
-                }
         });
+        lapsed.and_then(|at| self.0.remove(at)).is_some()
     }
 
-    pub(super) fn company_review(&self) -> Option<Arc<SavedEmployerReview>> {
-        self.0.iter().find_map(|held| match &held.target {
-            Target::Company(review) => Some(Arc::clone(review)),
-            Target::History(_) => None,
-        })
+    /// Release what an editor whose time ran out holds, and keep its key.
+    fn end_lapsed(&mut self, now: Instant) {
+        for held in self.0.iter_mut().filter(|held| held.expires <= now) {
+            held.target = Target::Ended(held.target.location());
+        }
+    }
+
+    /// Release what can no longer be used: ended editors keep only their key,
+    /// and editors whose company is no longer shown are dropped.
+    pub(super) fn release(&mut self, shown: impl Fn(&SavedEmployerReview) -> bool) {
+        self.end_lapsed(Instant::now());
+        self.0.retain(|held| match &held.target {
+            Target::Company(review) => shown(review),
+            Target::History(_) | Target::Ended(_) => true,
+        });
     }
 
     #[cfg(test)]
@@ -173,6 +208,47 @@ impl Editors {
 
 fn ready(editor: Uuid, current: Current) -> Value {
     json!({"status":"ready","editor":editor,"text":current.text})
+}
+
+enum Opened {
+    Note(Current),
+    Stopped(Stopped),
+}
+
+/// A state in which no note can be read, without an editor.
+fn stopped(state: Stopped) -> Value {
+    json!({"status": match state {
+        Stopped::SetUpAgain => "set-up-again",
+        Stopped::FinishSave => "finish-save",
+        Stopped::NoStorage => "no-storage",
+        Stopped::CannotUse => "cannot-use",
+    }})
+}
+
+/// The time at which an editor in use is compared with its end.
+fn editor_time() -> Instant {
+    let now = Instant::now();
+    #[cfg(test)]
+    let now = now + test_clock::ahead();
+    now
+}
+
+/// Lets a test reach the end of an editor while one answer is given.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::{cell::Cell, time::Duration};
+
+    thread_local! {
+        static AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn ahead() -> Duration {
+        AHEAD.with(Cell::get)
+    }
+
+    pub(crate) fn run_ahead(by: Duration) {
+        AHEAD.with(|ahead| ahead.set(by));
+    }
 }
 
 pub(super) struct NoteVisit<'a> {
@@ -225,8 +301,8 @@ impl NoteVisit<'_> {
         run: impl FnOnce(Uuid, &dyn VisitCheck) -> Result<T, Unavailable>,
     ) -> Result<T, Unavailable> {
         let live = VisitParts {
-            full: || Instant::now() < expires && self.live.current(),
-            between_routes: || Instant::now() < expires && self.live.current_between_routes(),
+            full: || editor_time() < expires && self.live.current(),
+            between_routes: || editor_time() < expires && self.live.current_between_routes(),
         };
         if !live.current() {
             return Err(Unavailable);
@@ -240,15 +316,59 @@ impl NoteVisit<'_> {
                     run(review.evidence().company, &BothVisits(&live, current))
                 })?,
             Target::History(key) => run(self.historical_employer(*key)?, &live)?,
+            Target::Ended(_) => return Err(Unavailable),
         };
         live.current().then_some(result).ok_or(Unavailable)
     }
 
+    /// The current note, or why a company note cannot be read. History keeps
+    /// its one unavailable answer.
+    fn read(
+        &self,
+        target: &Target,
+        company: Uuid,
+        live: &dyn VisitCheck,
+    ) -> Result<Opened, Unavailable> {
+        match notes::read(self.owner, company, live) {
+            Ok(current) => Ok(Opened::Note(current)),
+            Err(_) if target.location() == Location::Company => notes::stopped(self.owner)
+                .ok()
+                .flatten()
+                .map(Opened::Stopped)
+                .ok_or(Unavailable),
+            Err(_) => Err(Unavailable),
+        }
+    }
+
+    /// One deliberate action on a stopped save, then the note as it now reads.
+    /// An action which did not finish leaves its state to be read and shown.
+    fn repair(
+        &self,
+        editors: &mut VecDeque<Editor>,
+        target: Target,
+        finishing: bool,
+    ) -> Result<Value, Unavailable> {
+        let expires = Instant::now() + EDITOR_LIFETIME;
+        self.admitted(&target, expires, |_, live| {
+            let done = if finishing {
+                notes::finish_save(self.owner, live)
+            } else {
+                notes::set_up_again(self.owner, live)
+            };
+            drop(done);
+            Ok(())
+        })?;
+        self.open(editors, target)
+    }
+
     fn open(&self, editors: &mut VecDeque<Editor>, target: Target) -> Result<Value, Unavailable> {
         let expires = Instant::now() + EDITOR_LIFETIME;
-        let current = self.admitted(&target, expires, |company, live| {
-            notes::read(self.owner, company, live).map_err(|_| Unavailable)
-        })?;
+        let current = match self.admitted(&target, expires, |company, live| {
+            self.read(&target, company, live)
+        })? {
+            Opened::Note(current) => current,
+            Opened::Stopped(state) => return Ok(stopped(state)),
+        };
         let key = Uuid::new_v4();
         if editors.len() == MAX_EDITORS {
             editors.pop_front();
@@ -273,12 +393,12 @@ impl NoteVisit<'_> {
     ) -> Result<Value, Unavailable> {
         let mut state = self.views.1.try_borrow_mut().map_err(|_| Unavailable)?;
         let now = Instant::now();
-        let lapsed = state.lapsed(&action, now);
-        let editors = &mut state.0;
-        editors.retain(|editor| editor.expires > now);
+        let lapsed = state.answer_lapsed(&action, now);
+        state.end_lapsed(now);
         if lapsed {
             return Ok(json!({"status":"expired"}));
         }
+        let editors = &mut state.0;
         let location = action.location();
         let key = match action {
             NoteAction::OpenCompany { .. } => {
@@ -286,6 +406,14 @@ impl NoteVisit<'_> {
             }
             NoteAction::OpenHistory { note, .. } => {
                 return self.open(editors, Target::History(note));
+            }
+            NoteAction::SetUp { .. } => {
+                let review = Target::Company(review.ok_or(Unavailable)?);
+                return self.repair(editors, review, false);
+            }
+            NoteAction::FinishSave { .. } => {
+                let review = Target::Company(review.ok_or(Unavailable)?);
+                return self.repair(editors, review, true);
             }
             NoteAction::Save { editor, .. }
             | NoteAction::Remove { editor, .. }
@@ -313,8 +441,10 @@ impl NoteVisit<'_> {
             let change = match action {
                 NoteAction::Check { .. } => {
                     let intended = editing.previous.as_ref().ok_or(Unavailable)?;
-                    let current =
-                        notes::read(self.owner, company, live).map_err(|_| Unavailable)?;
+                    let current = match self.read(&editor.target, company, live)? {
+                        Opened::Note(current) => current,
+                        Opened::Stopped(state) => return Ok(stopped(state)),
+                    };
                     if current.revision != Some(intended.intended)
                         || current.text.is_none() != intended.removed
                     {
@@ -374,10 +504,15 @@ pub(crate) async fn visit_company_note<R: tauri::Runtime>(
     let entry = action.entry();
     // Keep storage and the visit's lock sequence on one worker. Recheck the
     // caller before preparing any source after waiting for a worker slot.
+    let turn = state
+        .company_turn()
+        .await
+        .map_err(|_| FollowedCompanyShelfError::Busy)?;
     let entries = Arc::clone(&state);
     let worker_window = window.clone();
     let worker_caller = caller.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
         if Caller::from_window(&worker_window)? != worker_caller {
             return Err(Unavailable);
         }
@@ -415,12 +550,10 @@ fn visit_note<R: tauri::Runtime>(
     caller: &Caller,
     action: NoteAction,
 ) -> Result<Value, Unavailable> {
-    let review = match &action {
-        NoteAction::OpenCompany { entry, evidence } => {
-            Some(state.note_review(window, *entry, *evidence)?)
-        }
-        _ => None,
-    };
+    let review = action
+        .company_source()
+        .map(|(entry, evidence)| state.shared_review(window, entry, evidence))
+        .transpose()?;
     if caller != &Caller::from_window(window)? {
         return Err(Unavailable);
     }

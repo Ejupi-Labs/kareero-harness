@@ -1,7 +1,7 @@
 import type { CvDraftService, DraftView, FactReference } from './campaign-cv-draft';
 import { validLayoutPreview, type CvLayout, type CvLayoutPreview } from './campaign-cv-layout';
 import type { SavedDocument } from './career-documents';
-import { contactCaption, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, type DocumentLine } from './document-lines';
+import { contactCaption, equalColumnsWords, isLaterVersion, laterVersionWords, markContactLine, twoColumnLines, mostlyRightToLeft, type DocumentLine } from './document-lines';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl } from './workspace-focus';
 import { mountGraphicalFileDecision, type GraphicalFileReference } from './campaign-cv-graphical-action';
 import { mountCvPhotoEditor, type CvPhotoState } from './campaign-cv-photo-editor';
@@ -20,9 +20,6 @@ type Options = {
   back(): void;
 };
 const widths = { equal: [4333, 4333], wider_left: [5070, 3596], wider_right: [3596, 5070] } as const;
-
-/** Said where a CV with contact details, which reads from right to left, has no other widths. */
-export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
 
 type Line = Pick<DocumentLine, 'text' | 'provenance'>;
 
@@ -207,7 +204,18 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     const { layout } = data;
     const first = lines.findIndex(row => row.provenance.kind === 'fact');
     const head = first < 0 ? lines.length : first;
+    // The file of a CV which stands on the right starts its columns there and
+    // puts its header on that side. Only such a CV has equal columns alone.
+    const fromRight = !!source.equalColumnsOnly;
+    if (fromRight) sheet.dataset.fromRight = '';
+    // Each line reads in its own direction, by the same rule as in the file.
+    const ownDirection = (part: HTMLElement) => {
+      for (const entry of part.querySelectorAll<HTMLElement>('[data-layout-paragraph]')) {
+        entry.dir = mostlyRightToLeft(entry.textContent ?? '') ? 'rtl' : 'auto';
+      }
+    };
     paragraphs(sheet, lines.slice(0, head));
+    if (fromRight) ownDirection(sheet);
     const drawing = element('p');
     drawing.hidden = true;
     sheet.append(drawing);
@@ -218,15 +226,17 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
       grouping.style.setProperty('--first-column', left + 'fr');
       grouping.style.setProperty('--second-column', right + 'fr');
       const start = columnStart(body, layout);
+      if (fromRight) grouping.dir = 'rtl';
       const column = (side: 'Left' | 'Right', rows: DocumentLine[]) => {
         const part = element('div', undefined, 'cv-layout-' + side.toLowerCase());
         part.append(element('h4', side + ' column', 'cv-layout-marker'));
         paragraphs(part, rows);
+        if (fromRight) ownDirection(part);
         if (!rows.length) part.append(element('span', 'No text starts here in this estimate.', 'hint'));
         grouping.append(part);
       };
-      column('Left', body.slice(0, start));
-      column('Right', body.slice(start));
+      column(fromRight ? 'Right' : 'Left', body.slice(0, start));
+      column(fromRight ? 'Left' : 'Right', body.slice(start));
       sheet.append(grouping);
     }
     const facts = element('details');

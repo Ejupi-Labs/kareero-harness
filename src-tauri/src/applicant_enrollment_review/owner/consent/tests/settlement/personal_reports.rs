@@ -278,6 +278,17 @@ fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_rest
     assert!(!writing.join(MAIN).exists());
     assert!(!writing.join(JOURNAL).exists());
     assert_eq!(fs::read(&spent).unwrap(), consumed);
+    // The person's own action is the one named exception: a real stop leaves
+    // this state too, and with both files absent nothing is overwritten. It
+    // gives back no report, and saving alone keeps refusing.
+    with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+        report_store::complete_first_then(owner, &|| true, |_, _| Ok(()))
+    })
+    .unwrap();
+    assert_eq!(fs::metadata(writing.join(MAIN)).unwrap().len(), 0);
+    assert_eq!(fs::metadata(writing.join(JOURNAL)).unwrap().len(), 0);
+    assert_eq!(fs::read(&spent).unwrap(), consumed);
+    assert!(prepare().is_err());
     println!(
         "\nKAREERO_REPORT_STORAGE_CHECK a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored"
     );
@@ -501,6 +512,18 @@ fn recorded_applications_are_read_and_changed_after_the_disk_is_renumbered() {
     );
     println!(
         "\nKAREERO_REPORT_STORAGE_CHECK recorded_applications_are_read_and_changed_after_the_disk_is_renumbered"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn each_fact_of_a_first_report_save_refuses_in_its_own_answer() {
+    let (location, config) = isolated_application_paths();
+    let writing = confirmed_for_writing(&location, &config);
+    assert_unused_report_storage(&location, &config, &writing);
+    crate::saved_goal_entries::refuse_each_fact_of_a_first_report_save(&location, &config);
+    println!(
+        "\nKAREERO_REPORT_STORAGE_CHECK each_fact_of_a_first_report_save_refuses_in_its_own_answer"
     );
 }
 

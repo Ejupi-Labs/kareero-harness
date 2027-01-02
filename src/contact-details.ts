@@ -145,9 +145,17 @@ type Options = { adapter: ContactDetailsAdapter; makeId: () => string; deadlineM
   /** The unsaved state of the fields may differ from what another page last showed. */
   onChange?: () => void; announce?: (message: string) => void };
 
+/** What is said after typed details were discarded; nothing when there is nothing to tell. */
+export function discardedWords(dropped: boolean, saveMayStand: boolean): string {
+  if (saveMayStand) return `${dropped ? 'What you typed was discarded. ' : ''}The last save may still have taken effect. Open Name and contact details to see what is saved.`;
+  return dropped ? 'Your unsaved changes to the contact details were discarded.' : '';
+}
+
 /** One page of fields. What is typed outlives the page, until it is saved or dropped by the person. */
 export function createContactDetailsPage(options: Options) {
   let container: HTMLElement | null = null;
+  /** The way back while the page stands over a document instead of in Career profile. */
+  let away: ((said?: string) => void) | undefined;
   let read: 'loading' | 'ready' | 'failed' = 'loading';
   let draft = empty();
   let base = empty();
@@ -196,7 +204,7 @@ export function createContactDetailsPage(options: Options) {
     const active = container.ownerDocument.activeElement;
     const owned = active instanceof HTMLElement && container.contains(active) ? active.dataset.contactFocus : undefined;
     const selection = active instanceof HTMLInputElement && owned ? [active.selectionStart, active.selectionEnd] as const : null;
-    const back = action('Back to Career profile', 'back');
+    const back = action(away ? 'Back to the document' : 'Back to Career profile', 'back');
     const outcome = message ? `<div class="feedback" tabindex="-1" data-contact-focus="outcome"><p>${escape(message)}</p></div>` : '';
     let body: string;
     if (read === 'loading') body = `<p class="supporting" role="status">Reading your contact details…</p><div class="actions form-actions">${back}</div>`;
@@ -205,7 +213,7 @@ export function createContactDetailsPage(options: Options) {
       const submit = elsewhere ? '' : `<button type="submit" class="button button-primary" data-contact-focus="save"${saving ? ' aria-disabled="true"' : ''}>${saving ? 'Saving…' : damaged ? 'Replace saved contact details' : 'Save contact details'}</button>`;
       body = `${damaged ? '<div class="feedback"><p>Kareero could not read your saved contact details. The file may be damaged, or saved by a newer version of Kareero. You can type your details again and replace it.</p></div>' : ''}<form id="contact-details-form" novalidate>${names.map(fieldMarkup).join('')}${problem?.field === 'together' ? `<p class="field-error" tabindex="-1" data-contact-focus="together">${escape(problem.words)}</p>` : ''}${outcome}${elsewhereMarkup()}<p class="supporting">Changes you have not saved are kept only while Kareero is open.</p><div class="actions form-actions">${submit}${saving || elsewhere || asking ? '' : action('Discard changes', 'discard')}${back}</div>${asking && !elsewhere ? `<div class="feedback"><p>${maySaveStillStand}</p><div class="actions">${action('Keep what I typed', 'keep')}${action('Discard what I typed', 'confirm-discard')}</div></div>` : ''}</form>`;
     }
-    container.innerHTML = `<section class="editor profile" aria-labelledby="contact-details-heading"><h1 id="contact-details-heading" tabindex="-1" data-contact-focus="heading">Name and contact details</h1><p class="intro">Your name and the ways an employer can reach you stay on this device.</p><p class="supporting">Every field is optional. Contact details which you write inside a fact are part of that fact and go with it, also to the model which assesses a job.</p>${body}</section>`;
+    container.innerHTML = `<section class="editor profile" aria-labelledby="contact-details-heading"><h1 id="contact-details-heading" tabindex="-1" data-contact-focus="heading">Name and contact details</h1><p class="intro">Your name and the ways an employer can reach you stay on this device.</p><p class="supporting">Kareero puts them on the CVs and letters it prepares from now on, so they go with each one you send. A field you leave empty is left off.</p><p class="supporting">Every field is optional. Contact details which you write inside a fact are part of that fact and go with it, also to the model which assesses a job.</p>${body}</section>`;
     for (const input of container.querySelectorAll<HTMLInputElement>('[data-contact-field]')) {
       input.value = valueOf(draft, input.dataset.contactField as FieldName);
     }
@@ -322,7 +330,9 @@ export function createContactDetailsPage(options: Options) {
     const dropped = !same(draft, base);
     draft = editable(base);
     message = ''; problem = null; asking = false;
-    if (unconfirmedSave) options.onDiscard(dropped, true);
+    // Over a document, that page says it; Career profile would say it out of place.
+    if (away) away(discardedWords(dropped, unconfirmedSave));
+    else if (unconfirmedSave) options.onDiscard(dropped, true);
     else options.onDiscard(dropped);
   }
 
@@ -330,7 +340,7 @@ export function createContactDetailsPage(options: Options) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-contact-action]') : null;
     if (!target || !container?.contains(target)) return;
     const chosen = target.dataset.contactAction;
-    if (chosen === 'back') options.onBack();
+    if (chosen === 'back') (away ?? options.onBack)();
     else if (chosen === 'discard') {
       if (!unconfirmedSave || same(draft, base)) { discard(); return; }
       asking = true;
@@ -357,8 +367,9 @@ export function createContactDetailsPage(options: Options) {
     unsaved,
     /** No answer told whether the last save took effect. */
     unconfirmed: () => unconfirmedSave,
-    mount(element: HTMLElement) {
+    mount(element: HTMLElement, back?: (said?: string) => void) {
       container = element;
+      away = back;
       element.addEventListener('input', onInput);
       element.addEventListener('submit', onSubmit);
       element.addEventListener('click', onClick);

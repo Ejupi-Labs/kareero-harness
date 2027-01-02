@@ -1,5 +1,5 @@
 import { mountCampaignRunSettings } from './campaign-run-settings';
-import { type CampaignSettingsService, type RunSettings, type WorkerState, workerRecoveryMessage } from './local-campaign-run-settings';
+import { type CampaignSettingsService, type RunSettings, type WorkerState, workerEndMessage, workerRecoveryMessage } from './local-campaign-run-settings';
 
 export type ExecutionCampaign = { goalId: string; campaignId: string; revision: number; query: string; expiresAt: number };
 
@@ -80,7 +80,9 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
       const present = campaignRead.status === 'fulfilled';
       const text = present ? campaignState(campaignRead.value, campaign.expiresAt) : 'The current settings for this campaign revision could not be verified.';
       const authorized = present && campaign.expiresAt > Math.floor(Date.now() / 1000) ? campaignRead.value : undefined;
-      status.textContent = text + ' ' + deviceState(workerRead, authorized);
+      const end = present
+        ? workerEndMessage(campaignRead.value.report, workerRead.status === 'fulfilled' ? workerRead.value : null) : undefined;
+      status.textContent = text + ' ' + deviceState(workerRead, authorized) + (end ? ' ' + end : '');
       if (!present) return;
       const open = doc.createElement('button');
       open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Run settings';

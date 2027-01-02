@@ -88,13 +88,16 @@ export function createMyApplicationHistoryNative(child: SavedGoalFeatureEntry<'f
       });
     } catch (error) {
       if (error === 'stale_parent') retireVisit?.();
-      return null;
+      // The command waited too long for its turn and was not run.
+      return error === 'busy' ? { status: 'busy' } : null;
     }
   }
   async function settle(operation: 'save' | 'check', evidence: string, intent: HistoryIntent, admits: () => boolean): Promise<Settlement> {
     if (!legalIntent(intent, operation === 'save')) return unconfirmed;
     const input = { requestId: intent.requestId, kind: intent.kind, date: intent.date, report: intent.report };
     const result = await send(operation, evidence, input, admits);
+    // A save which was never started saved nothing. A check says nothing new.
+    if (operation === 'save' && fields(result, 'status') && result.status === 'busy') return { status: 'not_saved' };
     return settlement(result, input) ? structuredClone(result) : unconfirmed;
   }
   return {

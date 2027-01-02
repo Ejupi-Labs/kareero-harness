@@ -1,5 +1,6 @@
 import type { Invoke } from './local-goals';
 import type { NoteResult, PrivateExperiencePort } from './private-experience';
+import { isStoppedState } from './stopped-first-save';
 import {
   exact, isPrivateNoteResult, isPrivateNoteText, isSelector, object,
 } from './excluded-employers-native-validation';
@@ -8,7 +9,7 @@ type UseEntry = <T>(work: (entry: string) => Promise<T>) => Promise<T | null>;
 type Location = 'company' | 'history';
 type Mutation = 'save' | 'remove' | 'check';
 type Request =
-  | { action: 'open-company'; evidence: string }
+  | { action: 'open-company' | 'set-up' | 'finish-save'; evidence: string }
   | { action: 'open-history'; note: string }
   | { action: 'save'; editor: string; location: Location; text: string }
   | { action: 'remove' | 'check'; editor: string; location: Location };
@@ -23,7 +24,8 @@ function projectReply(request: Request, value: unknown): NoteResult | null {
       text: request.action === 'save' ? request.text : null,
     };
   }
-  if (!isPrivateNoteResult(value) || writing && value.status === 'ready') return null;
+  if (!isPrivateNoteResult(value)
+    || writing && (value.status === 'ready' || isStoppedState(value.status))) return null;
   return value;
 }
 
@@ -107,7 +109,8 @@ function createNotePort(
         received = await invoke(command, { input: { entry, ...request } });
       } catch (error) {
         if (error === 'stale_parent' && ordinary && !view.aborted) ordinary.onOwnerLoss();
-        return null;
+        // The command waited too long for its turn and was not run.
+        return error === 'busy' && current() ? { entry, value: { status: 'busy' as const } } : null;
       }
       if (!current()) return null;
       const value = projectReply(request, received);
@@ -130,6 +133,10 @@ function createNotePort(
       : { action, editor, location };
     const reply = await send(request, view, entry => held.entry === entry && editors.get(editor) === held);
     if (view.aborted || editors.get(editor) !== held) return unavailable;
+    if (reply?.value.status === 'busy') {
+      held.state = action === 'check' ? 'check' : 'ready';
+      return reply.value;
+    }
     if (!reply || reply.value.status === 'not-confirmed') {
       held.state = 'check';
       return unconfirmed;
@@ -163,9 +170,23 @@ function createNotePort(
       }
       const reply = await send(request, view, entry =>
         entry !== selector && (location === 'company' || admitsHistory(selector, entry)));
+      if (reply && (isStoppedState(reply.value.status) || reply.value.status === 'busy')
+        && !view.aborted) return reply.value;
       return reply?.value.status === 'ready' && !view.aborted
         && (location === 'company' || admitsHistory(selector, reply.entry))
         ? track(reply.value, reply.entry, view, selector) : unavailable;
+    },
+    async recover(action, target, view) {
+      if (location !== 'company' || view.aborted || !object(target)
+        || !exact(target, ['kind', 'evidence']) || target.kind !== 'company'
+        || !isSelector(target.evidence)) return unavailable;
+      const selector = target.evidence;
+      const request: Request = { action: action === 'set-up' ? 'set-up' : 'finish-save', evidence: selector };
+      const reply = await send(request, view, entry => entry !== selector);
+      if (view.aborted) return unavailable;
+      if (!reply) return unconfirmed;
+      return reply.value.status === 'ready'
+        ? track(reply.value, reply.entry, view, selector) : reply.value;
     },
     save: (editor, text, view) => mutate('save', editor, view, text),
     remove: (editor, view) => mutate('remove', editor, view),

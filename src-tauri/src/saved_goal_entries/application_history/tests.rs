@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::route_checks,
+    prior_application_history::{ReportSettlementLease, ReportWritingNamespace, ask_report_write},
     saved_goal_entries::{ApplicantSelection, HeldApplicantSelection, Move},
 };
 use serde_json::Value;
@@ -14,6 +15,7 @@ use std::{
 mod accepted_campaign_mail;
 mod report_response_input;
 mod report_revisions_visit;
+mod stopped_reports;
 mod visits_in_order;
 pub(crate) use accepted_campaign_mail::{
     AcceptedCampaignMailEvidence, read_accepted_campaign_mail, write_accepted_campaign_mail,
@@ -1237,4 +1239,157 @@ fn report_recovery_requires_all_original_fields_and_separate_consent() {
         accepted["consentId"] = consent;
         assert!(!retry(&accepted));
     }
+}
+
+/// The report store custody of one applicant, presented as another selection.
+#[cfg(target_os = "linux")]
+struct OtherSelection<'a, 'custody>(&'a report_store::ReportCustody<'custody>);
+
+#[cfg(target_os = "linux")]
+impl private_sqlite::PreparedPairCustody for OtherSelection<'_, '_> {
+    fn originals_current(&self, at: private_sqlite::PreparedPairUse) -> bool {
+        self.0.originals_current(at)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ReportWritingNamespace for OtherSelection<'_, '_> {
+    fn selection(&self) -> ApplicantSelection {
+        ApplicantSelection {
+            selection_generation: Uuid::new_v4(),
+            ..self.0.selection()
+        }
+    }
+    fn original_profile(&self) -> &File {
+        self.0.original_profile()
+    }
+    fn original_workspace(&self) -> &File {
+        self.0.original_workspace()
+    }
+    fn committed_writing_directory(&self) -> &File {
+        self.0.committed_writing_directory()
+    }
+    fn originals_current_with(
+        &self,
+        at: private_sqlite::PreparedPairUse,
+        own: &dyn Fn() -> bool,
+    ) -> bool {
+        self.0.originals_current_with(at, own)
+    }
+    fn admit_content_writes_with(&self, own: &dyn Fn() -> bool) -> bool {
+        self.0.admit_content_writes_with(own)
+    }
+}
+
+/// Create a SQLite journal beside `database` and remove it at once, so that
+/// only a watch of the held file can tell.
+#[cfg(target_os = "linux")]
+fn pass_a_journal_by(profile: &Path, database: &str) -> impl FnOnce() + 'static {
+    let journal = profile.join(format!("{database}-journal"));
+    move || {
+        File::create_new(&journal).unwrap();
+        fs::remove_file(&journal).unwrap();
+    }
+}
+
+/// Each fact which the entry holds for a first report save refuses in the
+/// answer during which it changes. The guards are asked directly while the
+/// report store is unused, which writes nothing, and then by one first save.
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_each_fact_of_a_first_report_save(profile: &Path, config: &Path) {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::route_checks::Between;
+    use private_sqlite::{PreparedPairCustody, PreparedPairUse::OriginalObjects};
+    use std::{cell::Cell, rc::Rc};
+    let (goal, [row, _], _) = crate::campaign::save_report_email_occurrences(profile);
+    // A changed file ends the held goal for good, so each step opens a new entry.
+    let entry = || open_report_entry(profile, config, goal, row, |_| {});
+    // Ask with the unused report store of a new entry.
+    let ask =
+        |ask: &dyn Fn(&report_store::ReportCustody<'_>, &HeldSavedGoal<'_>, &OwnedPosting)| {
+            let (entries, caller, authority, child) = entry();
+            let asked = Cell::new(false);
+            // The entry can refuse to close after a change. Only the guard counts.
+            let _ = entries.with_original_history_authority(
+                &caller,
+                child,
+                &authority,
+                |held, posting, _, selected| {
+                    with_report_owner(selected, WritingAccess::Write, |owner| {
+                        report_store::with_existing_scoped(owner, held, |pair, custody| {
+                            assert!(pair.is_none(), "the report store was already used");
+                            ask(custody, held, posting);
+                            asked.set(true);
+                            Ok(())
+                        })
+                    })
+                },
+            );
+            assert!(asked.get(), "the guard was never asked");
+        };
+    for between in [Between::RouteAndOwnFacts, Between::OwnFactsAndRoute] {
+        for database in ["goals.sqlite3", "campaigns.sqlite3"] {
+            ask(&|custody, _, _| {
+                let current = || custody.originals_current(OriginalObjects);
+                assert!(current());
+                assert!(
+                    route_checks::refuses_a_change(
+                        between,
+                        pass_a_journal_by(profile, database),
+                        current
+                    ),
+                    "a journal beside {database} was accepted {between:?}"
+                );
+            });
+        }
+        // Only the settlement changes. No other fact of the answer moves.
+        ask(&|custody, held, posting| {
+            let settled = Rc::new(Cell::new(true));
+            let at_cut = |_| held.current_between_routes() && settled.get();
+            let settlement = ReportSettlementLease::hold(held, posting, &at_cut).unwrap();
+            let current = || ask_report_write(custody, &settlement);
+            assert!(current());
+            let ends = Rc::clone(&settled);
+            assert!(
+                route_checks::refuses_a_change(between, move || ends.set(false), current),
+                "an ended settlement was accepted {between:?}"
+            );
+        });
+    }
+    ask(&|custody, held, posting| {
+        let at_cut = |_| held.current_between_routes();
+        let settlement = ReportSettlementLease::hold(held, posting, &at_cut).unwrap();
+        assert!(ask_report_write(custody, &settlement));
+        assert!(
+            !ask_report_write(&OtherSelection(custody), &settlement),
+            "a report of another selection was accepted"
+        );
+    });
+    // The answers of a real first save hold the same facts.
+    let (entries, caller, authority, child) = entry();
+    let offer: Value = serde_json::from_str(
+        &entries
+            .with_original_history_authority(&caller, child, &authority, offer_personal_report)
+            .unwrap(),
+    )
+    .unwrap();
+    let request: ReportRequest = serde_json::from_value(serde_json::json!({
+        "requestId":offer["requestId"],"reportedChannel":"unknown","applicationDate":null,
+    }))
+    .unwrap();
+    let (saved, allowed) = route_checks::answer_to_a_change(
+        Between::RouteAndOwnFacts,
+        pass_a_journal_by(profile, "goals.sqlite3"),
+        || {
+            entries.with_original_history_authority(
+                &caller,
+                child,
+                &authority,
+                |held, posting, original, selected| {
+                    save_personal_report(held, posting, original, selected, &request)
+                },
+            )
+        },
+    );
+    assert!(!allowed, "a first save went on beside a new goal journal");
+    assert!(saved.is_err(), "the refused first save reported an outcome");
 }

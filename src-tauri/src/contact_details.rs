@@ -508,6 +508,61 @@ pub(crate) async fn save_contact_details(
         .map_err(|_| Refusal::code(Code::OutcomeUnknown))?
 }
 
+/// Unusual words saved as the person's details, which the tests that capture a
+/// request must not find in it.
+#[cfg(test)]
+pub(crate) mod marker {
+    use super::*;
+
+    const WORD: &str = "qzmarker";
+
+    fn details() -> TypedDetails {
+        TypedDetails {
+            name: "Qzmarker Placeholder".into(),
+            email: "qzmarker@example.invalid".into(),
+            phone: "+00 975 318 642".into(),
+            place: "Qzmarker Town".into(),
+            lines: vec!["example.invalid/qzmarker".into()],
+        }
+    }
+
+    pub(crate) fn save(root: &Path) {
+        if matches!(read(root), Stored::Saved { .. }) {
+            return;
+        }
+        let input = SaveInput {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            replaces: None,
+            details: details(),
+        };
+        super::save(root, &input).unwrap();
+    }
+
+    fn held(request: &str) -> bool {
+        let request = request.to_lowercase();
+        request.contains(WORD) || request.contains("975 318 642")
+    }
+
+    /// The request holds none of the details, and would not pass if it did.
+    pub(crate) fn assert_absent(request: &str) {
+        assert!(!request.is_empty(), "nothing was captured");
+        assert!(!held(request), "a request holds contact details");
+        let added = serde_json::to_string(&DocumentDetails::of(&saved())).unwrap();
+        assert!(held(&format!("{request}{added}")));
+    }
+
+    fn saved() -> Details {
+        let typed = details();
+        Details {
+            name: Some(typed.name),
+            email: Some(typed.email),
+            phone: Some(typed.phone),
+            place: Some(typed.place),
+            lines: typed.lines,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "contact_details_tests.rs"]
 mod tests;

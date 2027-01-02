@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "prior-application-report-set-up-linux",
+  "description": "Set up or finish application reports after a stopped save.",
+  "local": true,
+  "windows": ["main"],
+  "platforms": ["linux"],
+  "permissions": ["allow-prior-application-report-set-up"]
+}

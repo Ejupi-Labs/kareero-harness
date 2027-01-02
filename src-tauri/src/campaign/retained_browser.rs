@@ -240,7 +240,9 @@ fn historical_review(
 fn previous(tx: &Connection, scope: Reference) -> Result<Option<Uuid>> {
     let found: Option<String> = tx
         .query_row(
-            "SELECT id FROM requests WHERE json_extract(receipt,'$.kind')=?1
+            "SELECT id FROM (SELECT id,
+             CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
+          WHERE json_extract(receipt,'$.kind')=?1
           AND json_extract(receipt,'$.reference.goalId')=?2
           AND json_extract(receipt,'$.reference.campaignId')=?3
           AND json_extract(receipt,'$.reference.operationId')=?4
@@ -582,11 +584,13 @@ pub(super) fn settled_publication(
     revision: i64,
 ) -> Result<Option<Uuid>> {
     let value:Option<String>=tx.query_row(
-        "SELECT id FROM requests WHERE json_extract(receipt,'$.kind')=?1
+        "SELECT id FROM (SELECT rowid AS position,id,
+             CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests)
+         WHERE json_extract(receipt,'$.kind')=?1
          AND json_extract(receipt,'$.reference.goalId')=?2 AND json_extract(receipt,'$.reference.campaignId')=?3
          AND json_extract(receipt,'$.reference.operationId')=?4 AND json_extract(receipt,'$.reference.verificationId')=?5
          AND json_extract(receipt,'$.campaignRevision')=?6 AND json_extract(receipt,'$.status')='publication_candidate'
-         ORDER BY rowid DESC LIMIT 1",
+         ORDER BY position DESC LIMIT 1",
         params![AUTO_KIND,reference.goal_id.to_string(),reference.campaign_id.to_string(),reference.operation_id.to_string(),reference.verification_id.to_string(),revision],
         |r|r.get(0)).optional().map_err(database_error)?;
     value

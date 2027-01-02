@@ -1116,6 +1116,10 @@ async fn navigate(
     let parent = handle(input)?;
     let issuer =
         applicant_issuer(&window, ApplicantPurpose::Feature(feature)).ok_or(Unavailable)?;
+    let _turn = entries.company_turn().await?;
+    if Caller::from_window(&window)? != caller {
+        return Err(Unavailable);
+    }
     let entries = Arc::clone(entries);
     let worker = Arc::clone(&entries);
     let worker_caller = caller.clone();

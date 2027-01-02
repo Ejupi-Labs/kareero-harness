@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 278)
-        self.assertEqual(len(set(CASES.values())), 278)
+        self.assertEqual(len(CASES), 298)
+        self.assertEqual(len(set(CASES.values())), 298)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -648,6 +648,7 @@ class AssessmentChecks(unittest.TestCase):
             "competing_follow_reviews_preserve_one_original_and_its_private_reason",
             "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
             "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
+            "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:
@@ -687,7 +688,9 @@ class AssessmentChecks(unittest.TestCase):
         }
         self.assertEqual(set(CASES) - set(CHECKS), set())
         self.assertEqual({name for name, value in CASES.items() if value.startswith(owner)},
-                         set(expected) | set(driver.OPENING_CASES) | {"company-draft-follows"})
+                         set(expected) | set(driver.OPENING_CASES)
+                         | {"company-draft-follows", driver.COMPANY_PAGE_FACTS, driver.NOTE_EDITOR_FACTS,
+                            driver.PAGE_SAVE_FACTS, driver.WATCH_SHORTAGE, driver.TURNS})
         for case, marker in expected.items():
             with self.subTest(case=case):
                 process_case = case in (
@@ -749,7 +752,10 @@ class AssessmentChecks(unittest.TestCase):
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240,
+                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 240,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
+                                "private_note_set_up_completes_every_stop_of_a_first_save": 360,
+                                **dict.fromkeys(driver.REPORT_STOPPED_CASES, 540),
                                 }.get(case, 120)
                     for arguments, limit in (
                             (inventory, 120), (visit, expected), (visit + ["--ignored"], 120),
@@ -768,7 +774,7 @@ class AssessmentChecks(unittest.TestCase):
                         if case in driver.RETIRED_VISITS and arguments == visit:
                             run.assert_not_called()
                             employer.assert_called_once_with(["test-binary", *visit], "case", {},
-                                                             540 if case in compound_employer_cases else 120)
+                                                             540 if case in compound_employer_cases else expected)
                             continue
                         employer.assert_not_called()
                         run.assert_called_once()
@@ -1038,6 +1044,9 @@ class AssessmentChecks(unittest.TestCase):
             "original_account_reopens_the_pending_request_and_anchors_its_exact_successor": "tests",
             "an_unsettled_original_stays_checkable_across_a_read_and_blocks_a_second_stage": "tests",
             "deliberate_employer_transaction_reopens_the_original_and_closes_only_its_decision": "transaction_tests",
+            "each_fact_of_a_decision_write_refuses_in_its_own_answer": "transaction_tests",
+            "a_stopped_later_decision_save_gives_back_the_earlier_decisions_at_the_next_start":
+                "transaction_tests",
         }
         owner = "applicant_enrollment_bootstrap::linux::anchor::report_store::exclusion_store::"
         self.assertEqual(driver.EMPLOYER_STORAGE, (*names, *transactions))
@@ -1065,14 +1074,28 @@ class AssessmentChecks(unittest.TestCase):
             "private_experience_first_save_and_editor_revisions_are_independent",
             "private_experience_missing_or_substituted_witness_never_provisions",
             "private_experience_is_read_and_saved_after_the_disk_is_renumbered",
+            "private_note_set_up_completes_every_stop_of_a_first_save",
+            "private_note_set_up_completes_a_stopped_first_transaction",
+            "a_stopped_later_note_save_is_finished_only_by_the_person",
+            "private_note_set_up_is_never_offered_for_a_store_it_cannot_prove",
         )
         self.assertEqual(driver.OPENING_CASES, opening_cases)
         self.assertEqual(driver.PRIVATE_EXPERIENCE_CASES, note_cases)
-        for case in (*opening_cases, *note_cases):
+        report_cases = (
+            "report_set_up_completes_every_stop_of_a_first_save",
+            "report_set_up_completes_a_stopped_first_transaction",
+            "a_stopped_later_report_save_is_finished_only_by_the_person",
+            "report_set_up_is_never_offered_for_a_store_it_cannot_prove",
+        )
+        self.assertEqual(driver.REPORT_STOPPED_CASES, report_cases)
+        for case in (*opening_cases, *note_cases, *report_cases):
             with self.subTest(case=case):
                 if case in opening_cases:
                     selector = driver.SOURCE_OWNER + "openings::" + case
                     marker = "KAREERO_COMPANY_WRITE_CHECK " + case
+                elif case in report_cases:
+                    selector = "saved_goal_entries::application_history::tests::stopped_reports::" + case
+                    marker = "KAREERO_REPORT_STOPPED_CHECK " + case
                 else:
                     selector = ("applicant_enrollment_bootstrap::linux::anchor::report_store::"
                                 "experience_store::tests::" + case)
@@ -1253,6 +1276,7 @@ class AssessmentChecks(unittest.TestCase):
             "lost_original_posting_during_first_use_holds_before_any_report_file_can_be_created",
             "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered",
             "a_change_between_two_checks_of_one_answer_is_refused_in_that_answer",
+            "each_fact_of_a_first_report_save_refuses_in_its_own_answer",
         )
         self.assertEqual(driver.REPORT_STORAGE, storage)
         self.assertEqual(driver.REPORT_RETURN, ("report-writer", "report-reader", "report-editor", "report-verifier",
@@ -1869,7 +1893,7 @@ class AssessmentChecks(unittest.TestCase):
 
     def test_renumbering_and_personal_letter_cases_require_their_completion(self):
         groups = (*RENUMBERED.items(), *PERSONAL_LETTERS.items())
-        self.assertEqual(sum(len(names) for _, names in groups), 14)
+        self.assertEqual(sum(len(names) for _, names in groups), 15)
         for prefix, names in groups:
             for case in names:
                 with self.subTest(case=case):

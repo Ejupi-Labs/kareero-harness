@@ -18,6 +18,8 @@ mod returning;
 #[cfg(test)]
 pub(crate) mod route_checks;
 mod stopped_save;
+#[cfg(test)]
+pub(crate) mod watch_shortage;
 pub(crate) use stopped_save::restore_stopped_saves;
 pub(super) mod settlement;
 pub(crate) mod writing_store;
@@ -35,6 +37,7 @@ use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
+pub(crate) use continuity::{forget_watch_shortage, short_of_watches};
 #[cfg(test)]
 pub(crate) use returning::applicant_checks;
 pub(crate) use returning::{
