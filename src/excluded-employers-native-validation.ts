@@ -1,3 +1,4 @@
+import { isStoppedState } from './stopped-first-save';
 import type {
   EarlierApplication, ExcludedEmployersPort, ExclusionDecision, ExclusionOutcome, ExclusionOwner, ExclusionRow,
   ExclusionScope, ExclusionSelector, OriginalExclusionOperation, SavedEmployerExclusionPort, VerifiedEmployer,
@@ -194,7 +195,8 @@ export function isPrivateNoteResult(value: unknown): value is NoteResult {
       && (value.text === null || isPrivateNoteText(value.text));
   }
   return exact(value, ['status']) && (value.status === 'unavailable' || value.status === 'invalid'
-    || value.status === 'conflict' || value.status === 'expired' || value.status === 'not-confirmed');
+    || value.status === 'conflict' || value.status === 'expired' || value.status === 'not-confirmed'
+    || isStoppedState(value.status) && value.status !== 'finish-first-company');
 }
 
 export function isOutcome(value: unknown): value is ExclusionOutcome {

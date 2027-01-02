@@ -3,6 +3,7 @@ use super::*;
 use private_sqlite::{
     PreparedPairResult, PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
 };
+pub(crate) use stopped_first_save::Stopped;
 
 mod schema;
 #[cfg(test)]
@@ -116,6 +117,46 @@ fn read_existing(
         schema::current(rows, company)
     })
     .map_err(|_| Unconfirmed)
+}
+
+/// Why the notes cannot be read, when the page can say so or offer an action.
+/// Nothing is written.
+pub(crate) fn stopped(owner: &HeldWritingOwner<'_>) -> Result<Option<Stopped>, Unconfirmed> {
+    stopped_first_save::stopped(owner, &EXPERIENCES)
+}
+
+/// The person's deliberate completion of a first save which stopped. It saves
+/// no note. A complete store is left alone.
+pub(crate) fn set_up_again(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    if !stopped_first_save::complete_creation(owner, &EXPERIENCES, live)? {
+        return Ok(());
+    }
+    with_store(owner, &EXPERIENCES, live, |pair, custody| {
+        let pair = pair.ok_or(Unconfirmed)?;
+        let domain = custody
+            .record
+            .identity
+            .private_experience
+            .ok_or(Unconfirmed)?;
+        let committed = write_prepared_pair(pair.write()?, custody, |rows| {
+            schema::initialize(rows, custody.record.owner, domain)?;
+            schema::require(rows, custody.record.owner, domain)
+        });
+        matches!(committed, PreparedPairResult::CommittedCandidate(()))
+            .then_some(())
+            .ok_or(Unconfirmed)
+    })
+}
+
+/// The person's deliberate undoing of a later save which stopped.
+pub(crate) fn finish_save(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    stopped_first_save::finish_save(owner, &EXPERIENCES, live)
 }
 
 /// The caller must hold the original verified saved company and lend its live
