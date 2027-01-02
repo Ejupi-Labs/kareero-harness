@@ -99,7 +99,7 @@ const errors: Record<string, string> = {
   vacancy_changed: 'The latest vacancy’s posting changed since Kareero read it. Kareero sent nothing when it passed it by.',
   vacancy_closed: 'The official source no longer lists the latest vacancy. Kareero sent nothing when it passed it by.',
   employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
-  duplicate_application: 'An application to this posting is already recorded, or a filled browser form still reserves it. This approval does not send for it.',
+  duplicate_application: 'An application to this posting is already recorded, or a filled browser form still reserves it, so this approval passed it by.',
   application_history_requires_review: 'A matching history entry needs review.',
   instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
   campaign_changed: 'The campaign or its criteria changed. Review the current campaign.',

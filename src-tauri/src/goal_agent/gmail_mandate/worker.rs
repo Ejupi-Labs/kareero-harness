@@ -3393,6 +3393,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// The approval whose journey reaches an old read, and what each case of it needs.
+    struct OldRead<'a> {
+        root: &'a Path,
+        goal: Uuid,
+        approval: &'a str,
+        vacancies: [Uuid; 2],
+        mail: &'a SyntheticMail,
+        at: i64,
+    }
+
+    impl OldRead<'_> {
+        fn synthetic(&self) -> SyntheticMail {
+            SyntheticMail {
+                id: self.mail.id.clone(),
+                generation: self.mail.generation.clone(),
+                messages: Mutex::default(),
+            }
+        }
+
+        fn old_profile(&self) -> tempfile::TempDir {
+            let profile = copy_profile(self.root);
+            checked(
+                profile.path(),
+                self.at - DAY - 60,
+                campaign::source_check::Found::Unchanged,
+            );
+            profile
+        }
+
+        fn row(&self, root: &Path) -> Value {
+            listed_approval(
+                &list(root, self.goal, self.at, true).unwrap(),
+                self.approval,
+            )
+        }
+    }
+
+    fn sent_to(mail: &SyntheticMail) -> Vec<String> {
+        mail.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| message.recipient.clone())
+            .collect()
+    }
+
+    const DAY: i64 = 86_400;
+
     async fn an_old_read_is_made_again_before_sending(
         root: &Path,
         goal: Uuid,
@@ -3401,226 +3449,255 @@ pub(crate) mod tests {
         mail: &SyntheticMail,
         at: i64,
     ) {
-        use campaign::source_check::Found;
-        const DAY: i64 = 86_400;
-        let synthetic = || SyntheticMail {
-            id: mail.id.clone(),
-            generation: mail.generation.clone(),
-            messages: Mutex::default(),
+        let case = OldRead {
+            root,
+            goal,
+            approval,
+            vacancies: [first, second],
+            mail,
+            at,
         };
-        let old_profile = || {
-            let profile = copy_profile(root);
-            checked(profile.path(), at - DAY - 60, Found::Unchanged);
-            profile
-        };
-        let row = |root: &Path| listed_approval(&list(root, goal, at, true).unwrap(), approval);
-        let sent_to = |mail: &SyntheticMail| {
-            mail.messages
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|message| message.recipient.clone())
-                .collect::<Vec<_>>()
-        };
-        {
-            // Unchanged: read once, and sent in the same turn.
-            let profile = old_profile();
-            let root = profile.path();
-            let sent = synthetic();
-            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
-            assert_eq!(turn["status"], "uncertain", "{turn}");
-            assert_eq!(reads, 1);
-            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
-            assert_eq!(row(root)["used"], 1);
+        // Each case has a function of its own: one frame with all of them does not
+        // leave this journey room on the stack of a test thread.
+        Box::pin(a_sent_application_is_named_and_its_posting_is_not_read(
+            &case,
+        ))
+        .await;
+        Box::pin(an_application_made_since_leaves_the_passed_by_list(&case)).await;
+        Box::pin(a_filled_or_reported_form_keeps_the_job(&case)).await;
+        Box::pin(a_hold_which_was_not_saved_does_not_read_at_every_turn(
+            &case,
+        ))
+        .await;
+        Box::pin(a_vacancy_passed_by_comes_back_when_found_unchanged(&case)).await;
+        Box::pin(a_saved_closed_answer_passes_by_without_a_read(&case)).await;
+        Box::pin(an_unreachable_source_is_tried_again_after_longer_waits(
+            &case,
+        ))
+        .await;
+        Box::pin(an_excluded_employer_is_named_and_not_read(&case)).await;
+        Box::pin(a_read_which_stops_being_recent_claims_nothing(&case)).await;
+    }
 
-            // A repeated search finds the posting which may have been sent again:
-            // it is neither read nor named as one for which nothing was sent.
-            let later = at + 1000;
-            let again = save_again(root, first);
-            for (saved, answer) in [
-                (Found::Unchanged, unreachable_source as fn() -> Reread),
-                (Found::Closed, unchanged),
-                (Found::Changed, unchanged),
-            ] {
-                let old = if saved == Found::Unchanged {
-                    later - DAY - 60
-                } else {
-                    later
-                };
-                checked(root, old, saved);
-                let (turn, reads) = turn_for(root, approval, again, &sent, later, answer).await;
-                assert_eq!(turn["reason"], "duplicate_application", "{turn}");
-                assert_eq!(reads, 0);
-                let listed = row(root);
-                assert_eq!(listed["used"], 1);
-                assert!(
-                    listed["lastCheck"][SET_ASIDE]
-                        .as_array()
-                        .is_none_or(Vec::is_empty)
-                );
-            }
-            assert_eq!(sent_to(&sent).len(), 1);
-            // Its employer excluded since: the application which is there is still
-            // what the person hears of, for a posting unchanged or closed since.
-            exclude(root, goal, "First", Some("first.example.invalid"));
-            for saved in [Found::Unchanged, Found::Closed] {
-                checked(root, later, saved);
-                let again = save_again(root, first);
-                let (turn, reads) = turn_for(root, approval, again, &sent, later, unchanged).await;
-                assert_eq!(turn["reason"], "duplicate_application", "{turn}");
-                assert_eq!(reads, 0);
-                let listed = row(root);
-                assert_eq!(listed["used"], 1);
-                assert!(listed["passedBy"].as_array().is_none_or(Vec::is_empty));
-            }
-            assert_eq!(sent_to(&sent).len(), 1);
-        }
-        {
-            // Passed by first and applied to afterwards: no longer listed as one
-            // for which nothing was sent.
-            let profile = old_profile();
-            let root = profile.path();
-            let sent = synthetic();
-            turn_reading(root, &sent, at, changed).await;
-            assert_eq!(
-                row(root)["lastCheck"][SET_ASIDE][0]["reason"],
-                "vacancy_changed"
+    /// Unchanged: read once, and sent in the same turn.
+    async fn a_sent_application_is_named_and_its_posting_is_not_read(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead {
+            goal, approval, at, ..
+        } = *case;
+        let [first, _] = case.vacancies;
+        let profile = case.old_profile();
+        let root = profile.path();
+        let sent = case.synthetic();
+        let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+        assert_eq!(turn["status"], "uncertain", "{turn}");
+        assert_eq!(reads, 1);
+        assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+        assert_eq!(case.row(root)["used"], 1);
+
+        // A repeated search finds the posting which may have been sent again:
+        // it is neither read nor named as one for which nothing was sent.
+        let later = at + 1000;
+        let again = save_again(root, first);
+        for (saved, answer) in [
+            (Found::Unchanged, unreachable_source as fn() -> Reread),
+            (Found::Closed, unchanged),
+            (Found::Changed, unchanged),
+        ] {
+            let old = if saved == Found::Unchanged {
+                later - DAY - 60
+            } else {
+                later
+            };
+            checked(root, old, saved);
+            let (turn, reads) = turn_for(root, approval, again, &sent, later, answer).await;
+            assert_eq!(turn["reason"], "duplicate_application", "{turn}");
+            assert_eq!(reads, 0);
+            let listed = case.row(root);
+            assert_eq!(listed["used"], 1);
+            assert!(
+                listed["lastCheck"][SET_ASIDE]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
             );
-            let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+        }
+        assert_eq!(sent_to(&sent).len(), 1);
+        // Its employer excluded since: the application which is there is still
+        // what the person hears of, for a posting unchanged or closed since.
+        exclude(root, goal, "First", Some("first.example.invalid"));
+        for saved in [Found::Unchanged, Found::Closed] {
+            checked(root, later, saved);
+            let again = save_again(root, first);
+            let (turn, reads) = turn_for(root, approval, again, &sent, later, unchanged).await;
+            assert_eq!(turn["reason"], "duplicate_application", "{turn}");
+            assert_eq!(reads, 0);
+            let listed = case.row(root);
+            assert_eq!(listed["used"], 1);
+            assert!(listed["passedBy"].as_array().is_none_or(Vec::is_empty));
+        }
+        assert_eq!(sent_to(&sent).len(), 1);
+    }
+
+    /// Passed by first and applied to afterwards: no longer listed as one
+    /// for which nothing was sent.
+    async fn an_application_made_since_leaves_the_passed_by_list(case: &OldRead<'_>) {
+        let OldRead {
+            goal, approval, at, ..
+        } = *case;
+        let profile = case.old_profile();
+        let root = profile.path();
+        let sent = case.synthetic();
+        turn_reading(root, &sent, at, changed).await;
+        assert_eq!(
+            case.row(root)["lastCheck"][SET_ASIDE][0]["reason"],
+            "vacancy_changed"
+        );
+        let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+        Store::new(root)
+            .write_history(|tx| {
+                tx.execute(
+                    "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'mail',1)",
+                    params![posting, new_id(), goal.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(case.row(root)["lastCheck"][SET_ASIDE], json!([]));
+        assert!(saved_approval(root, approval).last_check.unwrap()[SET_ASIDE][0].is_object());
+    }
+
+    /// A filled browser form keeps the job, and so does one which the person
+    /// reports as submitted, also after its reservation was given back. The
+    /// approval reads nothing and passes the job by, whatever a check found
+    /// since and whether or not the employer is excluded.
+    async fn a_filled_or_reported_form_keeps_the_job(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead { goal, at, .. } = *case;
+        let [first, _] = case.vacancies;
+        use crate::goal_agent::delivery_reports::{self, Answer, Route};
+        let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
+        let fill = |root: &Path, reserved: bool, answer: Option<Answer>| {
+            let attempt = new_id();
+            let goal = goal.to_string();
             Store::new(root)
                 .write_history(|tx| {
-                    tx.execute(
-                        "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'mail',1)",
-                        params![posting, new_id(), goal.to_string()],
-                    )?;
+                    if reserved {
+                        tx.execute(
+                            "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'portal',0)",
+                            params![posting, attempt, goal],
+                        )?;
+                    }
+                    if let Some(answer) = answer {
+                        let job = delivery_reports::Job {
+                            posting: posting.clone(),
+                            url: None,
+                        };
+                        let job = Some(job);
+                        let route = Route::FilledForm;
+                        delivery_reports::add(tx, &goal, &attempt, route, answer, job)?;
+                    }
                     Ok(())
                 })
                 .unwrap();
-            assert_eq!(row(root)["lastCheck"][SET_ASIDE], json!([]));
-            assert!(saved_approval(root, approval).last_check.unwrap()[SET_ASIDE][0].is_object());
-        }
-        {
-            // A filled browser form keeps the job, and so does one which the person
-            // reports as submitted, also after its reservation was given back. The
-            // approval reads nothing and passes the job by, whatever a check found
-            // since and whether or not the employer is excluded.
-            use crate::goal_agent::delivery_reports::{self, Answer, Route};
-            let posting = history::posting_key("greenhouse:first-new-bakery", "57").unwrap();
-            let fill = |root: &Path, reserved: bool, answer: Option<Answer>| {
-                let attempt = new_id();
-                let goal = goal.to_string();
-                Store::new(root)
-                    .write_history(|tx| {
-                        if reserved {
-                            tx.execute(
-                                "INSERT INTO submission_sources VALUES (?1,NULL,?2,?3,'portal',0)",
-                                params![posting, attempt, goal],
-                            )?;
-                        }
-                        if let Some(answer) = answer {
-                            let job = delivery_reports::Job {
-                                posting: posting.clone(),
-                                url: None,
-                            };
-                            let job = Some(job);
-                            let route = Route::FilledForm;
-                            delivery_reports::add(tx, &goal, &attempt, route, answer, job)?;
-                        }
-                        Ok(())
-                    })
-                    .unwrap();
-            };
-            for (case, reserved, answer, saved, excluded) in [
-                ("filled", true, None, Found::Unchanged, false),
-                ("filled, closed", true, None, Found::Closed, false),
-                ("filled, excluded", true, None, Found::Unchanged, true),
-                (
-                    "submitted",
-                    true,
-                    Some(Answer::Submitted),
-                    Found::Unchanged,
-                    false,
-                ),
-                (
-                    "submitted alone",
-                    false,
-                    Some(Answer::Submitted),
-                    Found::Unchanged,
-                    false,
-                ),
-                (
-                    "not sure alone",
-                    false,
-                    Some(Answer::NotSure),
-                    Found::Changed,
-                    false,
-                ),
-            ] {
-                let profile = old_profile();
-                let root = profile.path();
-                if saved != Found::Unchanged {
-                    checked(root, at, saved);
-                }
-                if excluded {
-                    exclude(root, goal, "First", Some("first.example.invalid"));
-                }
-                fill(root, reserved, answer);
-                let sent = synthetic();
-                let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
-                assert_eq!(turn["reason"], "duplicate_application", "{case}: {turn}");
-                assert_eq!(reads, 0, "{case}");
-                assert!(sent_to(&sent).is_empty(), "{case}");
-                let listed = row(root);
-                assert_eq!(listed["used"], 0, "{case}");
-                assert!(
-                    listed["passedBy"].as_array().is_none_or(Vec::is_empty),
-                    "{case}"
-                );
-                let passed = &listed["lastCheck"][SET_ASIDE];
-                assert!(passed.as_array().is_none_or(Vec::is_empty), "{case}");
-                assert_ne!(next_ready(root, at).unwrap().unwrap().assessment_id, first);
-            }
-            // A form which the person stopped records nothing.
-            let profile = old_profile();
+        };
+        for (name, reserved, answer, saved, excluded) in [
+            ("filled", true, None, Found::Unchanged, false),
+            ("filled, closed", true, None, Found::Closed, false),
+            ("filled, excluded", true, None, Found::Unchanged, true),
+            (
+                "submitted",
+                true,
+                Some(Answer::Submitted),
+                Found::Unchanged,
+                false,
+            ),
+            (
+                "submitted alone",
+                false,
+                Some(Answer::Submitted),
+                Found::Unchanged,
+                false,
+            ),
+            (
+                "not sure alone",
+                false,
+                Some(Answer::NotSure),
+                Found::Changed,
+                false,
+            ),
+        ] {
+            let profile = case.old_profile();
             let root = profile.path();
-            fill(root, false, Some(Answer::NotSubmitted));
-            let sent = synthetic();
+            if saved != Found::Unchanged {
+                checked(root, at, saved);
+            }
+            if excluded {
+                exclude(root, goal, "First", Some("first.example.invalid"));
+            }
+            fill(root, reserved, answer);
+            let sent = case.synthetic();
             let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
-            assert_eq!(turn["status"], "uncertain", "{turn}");
-            assert_eq!(reads, 1);
-            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+            assert_eq!(turn["reason"], "duplicate_application", "{name}: {turn}");
+            assert_eq!(reads, 0, "{name}");
+            assert!(sent_to(&sent).is_empty(), "{name}");
+            let listed = case.row(root);
+            assert_eq!(listed["used"], 0, "{name}");
+            assert!(
+                listed["passedBy"].as_array().is_none_or(Vec::is_empty),
+                "{name}"
+            );
+            let passed = &listed["lastCheck"][SET_ASIDE];
+            assert!(passed.as_array().is_none_or(Vec::is_empty), "{name}");
+            assert_ne!(next_ready(root, at).unwrap().unwrap().assessment_id, first);
         }
-        {
-            // A hold which was not saved does not have the posting read at every turn.
-            let profile = old_profile();
-            let root = profile.path();
-            let ready = next_ready(root, at).unwrap().unwrap();
-            let reads = std::cell::Cell::new(0);
-            for (after, count) in [(0, 1), (30, 1), (60, 2)] {
-                let read = |_| {
-                    reads.set(reads.get() + 1);
-                    std::future::ready(unreachable_source())
-                };
-                let failed = ready
-                    .read_again_if_old(root, &|| at + after, read)
-                    .await
-                    .unwrap_err();
-                assert_eq!(failed.code, VACANCY_UNREACHABLE);
-                assert_eq!(reads.get(), count);
-            }
+        // A form which the person stopped records nothing.
+        let profile = case.old_profile();
+        let root = profile.path();
+        fill(root, false, Some(Answer::NotSubmitted));
+        let sent = case.synthetic();
+        let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+        assert_eq!(turn["status"], "uncertain", "{turn}");
+        assert_eq!(reads, 1);
+        assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+    }
+
+    /// A hold which was not saved does not have the posting read at every turn.
+    async fn a_hold_which_was_not_saved_does_not_read_at_every_turn(case: &OldRead<'_>) {
+        let OldRead { at, .. } = *case;
+        let profile = case.old_profile();
+        let root = profile.path();
+        let ready = next_ready(root, at).unwrap().unwrap();
+        let reads = std::cell::Cell::new(0);
+        for (after, count) in [(0, 1), (30, 1), (60, 2)] {
+            let read = |_| {
+                reads.set(reads.get() + 1);
+                std::future::ready(unreachable_source())
+            };
+            let failed = ready
+                .read_again_if_old(root, &|| at + after, read)
+                .await
+                .unwrap_err();
+            assert_eq!(failed.code, VACANCY_UNREACHABLE);
+            assert_eq!(reads.get(), count);
         }
+    }
+
+    async fn a_vacancy_passed_by_comes_back_when_found_unchanged(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead { at, .. } = *case;
+        let [first, second] = case.vacancies;
         for (answer, reason) in [
             (changed as fn() -> Reread, "vacancy_changed"),
             (|| Reread::Gone, "vacancy_closed"),
         ] {
-            let profile = old_profile();
+            let profile = case.old_profile();
             let root = profile.path();
-            let sent = synthetic();
+            let sent = case.synthetic();
             let (turn, reads) = turn_reading(root, &sent, at, answer).await;
             assert_eq!(turn["reason"], reason, "{turn}");
             assert_eq!(reads, 1);
             assert!(sent_to(&sent).is_empty());
-            let listed = row(root);
+            let listed = case.row(root);
             assert_eq!(listed["used"], 0);
             assert_eq!(listed["attempts"], json!([]));
             let passed = &listed["lastCheck"][SET_ASIDE];
@@ -3637,7 +3714,7 @@ pub(crate) mod tests {
             assert_eq!(reads, 0);
             // The list survives the later check, and the one on it is not served
             // while its posting stays as the check found it.
-            assert_eq!(row(root)["lastCheck"][SET_ASIDE][0]["reason"], reason);
+            assert_eq!(case.row(root)["lastCheck"][SET_ASIDE][0]["reason"], reason);
             let later = at + 1000;
             assert_ne!(
                 next_ready(root, later).unwrap().unwrap().assessment_id,
@@ -3656,100 +3733,113 @@ pub(crate) mod tests {
                 sent_to(&sent),
                 ["hire@second.example.invalid", "cv@first.example.invalid"]
             );
-            let listed = row(root);
+            let listed = case.row(root);
             assert_eq!(listed["used"], 2);
             assert_eq!(listed["lastCheck"][SET_ASIDE], json!([]));
         }
-        {
-            // The person's own check found it closed: passed by without a read.
-            let profile = copy_profile(root);
-            let root = profile.path();
-            checked(root, at, Found::Closed);
-            let sent = synthetic();
-            let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
-            assert_eq!(turn["reason"], "vacancy_closed", "{turn}");
-            assert_eq!(reads, 0);
-            assert!(sent_to(&sent).is_empty());
-            assert_eq!(
-                row(root)["lastCheck"][SET_ASIDE][0]["reason"],
-                "vacancy_closed"
-            );
-        }
-        {
-            // Unreachable: the vacancy, the count and the messages stay, and each
-            // try waits longer.
-            let profile = old_profile();
-            let root = profile.path();
-            let sent = synthetic();
-            let before = saved_approval(root, approval).cursor;
-            let (turn, reads) = turn_reading(root, &sent, at, unreachable_source).await;
-            assert_eq!(turn["reason"], VACANCY_UNREACHABLE, "{turn}");
-            assert_eq!(reads, 1);
-            let held = saved_approval(root, approval);
-            assert_eq!((held.cursor, held.used, held.next_at), (before, 0, at + 60));
-            let listed = row(root);
-            assert_eq!(listed["status"], "held");
-            assert_eq!(listed["holdReason"], VACANCY_UNREACHABLE);
-            assert_eq!(listed["lastCheck"]["title"], "Synthetic bakery vacancy");
-            let (turn, reads) = turn_reading(root, &sent, at + 30, unreachable_source).await;
-            assert_eq!((turn["status"].as_str(), reads), (Some("idle"), 0));
-            let (_, reads) = turn_reading(root, &sent, at + 60, unreachable_source).await;
-            assert_eq!(reads, 1);
-            let held = saved_approval(root, approval);
-            assert_eq!(
-                (held.cursor, held.used, held.next_at),
-                (before, 0, at + 180)
-            );
-            assert!(sent_to(&sent).is_empty());
-            let (turn, reads) = turn_reading(root, &sent, at + 180, unchanged).await;
-            assert_eq!(turn["status"], "uncertain", "{turn}");
-            assert_eq!(reads, 1);
-            assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
-        }
+    }
+
+    /// The person's own check found it closed: passed by without a read.
+    async fn a_saved_closed_answer_passes_by_without_a_read(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead { at, .. } = *case;
+        let profile = copy_profile(case.root);
+        let root = profile.path();
+        checked(root, at, Found::Closed);
+        let sent = case.synthetic();
+        let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
+        assert_eq!(turn["reason"], "vacancy_closed", "{turn}");
+        assert_eq!(reads, 0);
+        assert!(sent_to(&sent).is_empty());
+        assert_eq!(
+            case.row(root)["lastCheck"][SET_ASIDE][0]["reason"],
+            "vacancy_closed"
+        );
+    }
+
+    /// Unreachable: the vacancy, the count and the messages stay, and each
+    /// try waits longer.
+    async fn an_unreachable_source_is_tried_again_after_longer_waits(case: &OldRead<'_>) {
+        let OldRead { approval, at, .. } = *case;
+        let profile = case.old_profile();
+        let root = profile.path();
+        let sent = case.synthetic();
+        let before = saved_approval(root, approval).cursor;
+        let (turn, reads) = turn_reading(root, &sent, at, unreachable_source).await;
+        assert_eq!(turn["reason"], VACANCY_UNREACHABLE, "{turn}");
+        assert_eq!(reads, 1);
+        let held = saved_approval(root, approval);
+        assert_eq!((held.cursor, held.used, held.next_at), (before, 0, at + 60));
+        let listed = case.row(root);
+        assert_eq!(listed["status"], "held");
+        assert_eq!(listed["holdReason"], VACANCY_UNREACHABLE);
+        assert_eq!(listed["lastCheck"]["title"], "Synthetic bakery vacancy");
+        let (turn, reads) = turn_reading(root, &sent, at + 30, unreachable_source).await;
+        assert_eq!((turn["status"].as_str(), reads), (Some("idle"), 0));
+        let (_, reads) = turn_reading(root, &sent, at + 60, unreachable_source).await;
+        assert_eq!(reads, 1);
+        let held = saved_approval(root, approval);
+        assert_eq!(
+            (held.cursor, held.used, held.next_at),
+            (before, 0, at + 180)
+        );
+        assert!(sent_to(&sent).is_empty());
+        let (turn, reads) = turn_reading(root, &sent, at + 180, unchanged).await;
+        assert_eq!(turn["status"], "uncertain", "{turn}");
+        assert_eq!(reads, 1);
+        assert_eq!(sent_to(&sent), ["cv@first.example.invalid"]);
+    }
+
+    async fn an_excluded_employer_is_named_and_not_read(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead { goal, at, .. } = *case;
         for closed in [false, true] {
             // An excluded employer is the reason named, and is not read.
-            let profile = old_profile();
+            let profile = case.old_profile();
             let root = profile.path();
             if closed {
                 checked(root, at, Found::Closed);
             }
             exclude(root, goal, "First", Some("first.example.invalid"));
-            let sent = synthetic();
+            let sent = case.synthetic();
             let (turn, reads) = turn_reading(root, &sent, at, unchanged).await;
             assert_eq!(turn["reason"], "employer_excluded", "{turn}");
             assert_eq!(reads, 0);
             assert!(sent_to(&sent).is_empty());
-            let listed = row(root);
+            let listed = case.row(root);
             assert_eq!(listed["passedBy"][0]["reason"], "employer_excluded");
             assert_eq!(listed["passedBy"][0]["exclusion"], "First");
             assert!(listed["lastCheck"][SET_ASIDE].is_null());
         }
-        {
-            // The read stops being recent between the answer and the claim.
-            let profile = old_profile();
-            let root = profile.path();
-            let sent = synthetic();
-            let ready = next_ready(root, at).unwrap().unwrap();
-            let read = |_| std::future::ready(unchanged());
-            let refusal = run_reading(
-                root,
-                &ready,
-                &sent,
-                read,
-                || at,
-                |claim| {
-                    checked(root, at - DAY - 60, Found::Unchanged);
-                    Some(claim())
-                },
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(refusal.code, CHECK_NEEDED);
-            assert!(sent_to(&sent).is_empty());
-            assert_eq!(row(root)["used"], 0);
-            assert_eq!(document_counts(root, &sent).1, 0);
-            assert_eq!(document_counts(root, &sent).2, 0);
-        }
+    }
+
+    /// The read stops being recent between the answer and the claim.
+    async fn a_read_which_stops_being_recent_claims_nothing(case: &OldRead<'_>) {
+        use campaign::source_check::Found;
+        let OldRead { at, .. } = *case;
+        let profile = case.old_profile();
+        let root = profile.path();
+        let sent = case.synthetic();
+        let ready = next_ready(root, at).unwrap().unwrap();
+        let read = |_| std::future::ready(unchanged());
+        let refusal = run_reading(
+            root,
+            &ready,
+            &sent,
+            read,
+            || at,
+            |claim| {
+                checked(root, at - DAY - 60, Found::Unchanged);
+                Some(claim())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.code, CHECK_NEEDED);
+        assert!(sent_to(&sent).is_empty());
+        assert_eq!(case.row(root)["used"], 0);
+        assert_eq!(document_counts(root, &sent).1, 0);
+        assert_eq!(document_counts(root, &sent).2, 0);
     }
 
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
@@ -3914,8 +4004,7 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
-        // On the heap: this journey is close to the stack of a test thread. New
-        // cases belong in functions of their own.
+        // On the heap: this journey is long. New cases belong in functions of their own.
         Box::pin(an_old_read_is_made_again_before_sending(
             root,
             goal,

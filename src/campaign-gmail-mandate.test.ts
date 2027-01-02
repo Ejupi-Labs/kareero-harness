@@ -407,7 +407,7 @@ describe('A Gmail approval reads active only when it can send', () => {
 
   it.each([
     ['employer_excluded', 'The latest vacancy is from an employer you excluded. Kareero sent nothing when it passed it by.'],
-    ['duplicate_application', 'An application to this posting is already recorded, or a filled browser form still reserves it. This approval does not send for it.'],
+    ['duplicate_application', 'An application to this posting is already recorded, or a filled browser form still reserves it, so this approval passed it by.'],
   ])('says of the latest vacancy only what is certain (%s)', async (reason, words) => {
     const { entries } = mountSaved([{ lastCheck: { reason } }]);
     await vi.waitFor(() => expect(entries()).toHaveLength(1));
