@@ -82,6 +82,44 @@ fn replace_same_bytes(path: &Path, original: &Path, restore: bool) {
     }
 }
 
+/// What a stopped first save leaves under the name of the document store, made by
+/// hand: an empty file, alone or with its journal, or a file whose pages were
+/// written beside a synced journal which records none.
+fn leave_unfinished_documents(path: &Path, case: &str) {
+    use crate::career_documents::{APP, SCHEMA};
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let create = |path: &Path, bytes: &[u8]| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    };
+    let journal = path.with_extension("sqlite3-journal");
+    create(path, b"");
+    match case {
+        "unfinished-journal" => create(&journal, b""),
+        "unfinished-pages" => {
+            rusqlite::Connection::open(path)
+                .unwrap()
+                .execute_batch(&format!(
+                    "BEGIN;{SCHEMA};PRAGMA application_id={APP};PRAGMA user_version=1;COMMIT"
+                ))
+                .unwrap();
+            // The magic, then no records, no earlier pages and the two sizes.
+            let mut header = vec![0; 512];
+            header[..8].copy_from_slice(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+            header[20..24].copy_from_slice(&512_u32.to_be_bytes());
+            header[24..28].copy_from_slice(&4096_u32.to_be_bytes());
+            create(&journal, &header);
+        }
+        _ => (),
+    }
+}
+
 #[test]
 fn separate_file_commands_require_the_same_live_review_until_the_first_claim_then_recover_only_its_original()
  {
@@ -103,6 +141,10 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
                 "absent-then-created",
                 "absent-restored",
                 "absent-sidecar",
+                "unfinished-empty",
+                "unfinished-journal",
+                "unfinished-pages",
+                "unfinished-filled",
                 "expired",
                 "closed",
                 "changed-view",
@@ -232,7 +274,8 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
         return;
     }
     let fixture = tauri::async_runtime::block_on(letter_fixture(&root, panta));
-    let absent = case.starts_with("absent-");
+    let unfinished = case.starts_with("unfinished-");
+    let absent = case.starts_with("absent-") || unfinished;
     let original = if absent {
         let mut original = fixture.request.clone();
         original.operation_id = Some(Uuid::new_v4());
@@ -253,6 +296,9 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     let doc_path = root.join(crate::career_documents::FILE);
     if absent {
         fs::rename(&doc_path, &prior).unwrap();
+    }
+    if unfinished {
+        leave_unfinished_documents(&doc_path, &case);
     }
     let props = |applicant, generation| ActiveView {
         applicant,
@@ -296,6 +342,22 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     let held = root.parent().unwrap().join("first-physical-object");
     match case.as_str() {
         "original" | "interrupted" => (),
+        "unfinished-empty" | "unfinished-journal" | "unfinished-pages" => (),
+        // Another writer fills the file which the review was shown over.
+        "unfinished-filled" => {
+            let next = b"%PDF-1.7\nSynthetic other".to_vec();
+            let next = crate::career_documents::inspect("other.pdf", next).unwrap();
+            crate::career_documents::DocumentStore::new(&root)
+                .import(
+                    &next,
+                    &next.metadata().token,
+                    &next.metadata().content_digest,
+                    "document",
+                    None,
+                    &Uuid::new_v4().to_string(),
+                )
+                .unwrap();
+        }
         "materials" | "materials-restored" => replace_same_bytes(
             &root.join(crate::campaign_materials::FILE),
             &held,
@@ -357,6 +419,19 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     let before = store_bytes(&root);
     fs::write(&record, serde_json::to_vec(&input).unwrap()).unwrap();
     let result = submit(SAVE, &input, &shown);
+    if unfinished {
+        assert_eq!(result["status"], "saved", "{case}: {result}");
+        // The letter, and beside it what the other writer saved.
+        let listed = crate::career_documents::DocumentStore::new(&root)
+            .list_documents(None)
+            .unwrap();
+        assert_eq!(
+            listed.documents.len(),
+            if case == "unfinished-filled" { 2 } else { 1 },
+            "{case}"
+        );
+        return;
+    }
     if case == "original" {
         assert_eq!(result["status"], "saved");
         observe_writer(&root, false);

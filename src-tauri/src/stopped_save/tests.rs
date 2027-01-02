@@ -644,6 +644,93 @@ fn a_stopped_first_save_of_the_materials_reads_as_empty_and_the_next_review_work
     );
 }
 
+/// A newer Kareero may be stopped in its very first save. What it leaves is not
+/// rolled back by a version which does not open it.
+#[test]
+fn a_first_save_of_a_version_the_store_does_not_open_is_refused_unchanged() {
+    // The first version after those which each store opens.
+    for (leaf, unknown) in [(DOCUMENTS, 3), (HISTORY, 2), (PACKETS, 2), (MATERIALS, 8)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal = Uuid::new_v4();
+        let needs_goal = matches!(leaf, PACKETS | MATERIALS);
+        if needs_goal {
+            prepare_campaign(root, goal);
+        }
+        let next_save: Box<dyn Fn() -> bool + '_> = match leaf {
+            DOCUMENTS => Box::new(|| {
+                let bytes = b"%PDF-1.7\nSynthetic next".to_vec();
+                let next = career_documents::inspect("next.pdf", bytes).unwrap();
+                DocumentStore::new(root)
+                    .import(
+                        &next,
+                        &next.metadata().token,
+                        &next.metadata().content_digest,
+                        "document",
+                        None,
+                        &Uuid::new_v4().to_string(),
+                    )
+                    .is_ok()
+            }),
+            HISTORY => {
+                let input = history_input(root, 1);
+                Box::new(move || HistoryDraftStore::new(root).save(input.clone()).is_ok())
+            }
+            PACKETS => {
+                let request = material_reviews(root, goal).remove(0).draft.request;
+                let saved = packet::list_goal(root, goal, None)
+                    .unwrap()
+                    .packets
+                    .remove(0);
+                Box::new(move || {
+                    packet::Reviews::default()
+                        .review(
+                            root,
+                            request.campaign_id.unwrap(),
+                            request.assessment_id,
+                            &request.selection,
+                            saved.members(),
+                        )
+                        .is_ok()
+                })
+            }
+            _ => {
+                let request = another_letter(root, goal);
+                Box::new(move || {
+                    materials::Reviews::default()
+                        .review(root, request.clone())
+                        .is_ok()
+                })
+            }
+        };
+        let reads = || match leaf {
+            DOCUMENTS => DocumentStore::new(root).list_documents(None).is_ok(),
+            HISTORY => HistoryDraftStore::new(root).list(None).is_ok(),
+            PACKETS => packet::list_goal(root, goal, None).is_ok(),
+            _ => materials::Reviews::default()
+                .list_goal(root, goal, None, None)
+                .is_ok(),
+        };
+        Paused::spawn(
+            "paused_first_save_child",
+            root,
+            leaf,
+            (STOP, Stop::PagesWritten.name()),
+            needs_goal.then_some(goal),
+        )
+        .kill();
+        let mut newer = fs::read(root.join(leaf)).unwrap();
+        newer[60..64].copy_from_slice(&u32::to_be_bytes(unknown));
+        fs::write(root.join(leaf), &newer).unwrap();
+        let left = held(root, leaf);
+        assert!(left.iter().all(Option::is_some), "{leaf}");
+        assert!(!reads(), "{leaf} was read");
+        assert!(held(root, leaf) == left, "{leaf} was changed by a reading");
+        assert!(!next_save(), "{leaf} was saved over");
+        assert!(held(root, leaf) == left, "{leaf} was changed by a saving");
+    }
+}
+
 /// An empty file which is not provably a first save of this user stays refused.
 #[test]
 fn an_empty_document_store_with_two_names_or_for_others_is_refused_unchanged() {

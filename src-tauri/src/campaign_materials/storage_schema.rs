@@ -424,6 +424,26 @@ mod tests {
         db
     }
 
+    #[test]
+    fn a_leftover_is_rolled_back_for_the_version_of_every_catalogue_and_no_other() {
+        use Catalogue::*;
+        let mut versions: Vec<i64> = [
+            Legacy,
+            CvDraft,
+            CvWording,
+            LetterDraft,
+            Authored,
+            AuthoredFiles,
+            GraphicalCvs,
+            PhotoChoices,
+        ]
+        .into_iter()
+        .map(|catalogue| schema_version(&empty_catalogue(catalogue)).unwrap().1)
+        .collect();
+        versions.dedup();
+        assert_eq!(versions, super::super::VERSIONS);
+    }
+
     /// One invented row for each table a layout can hold.
     const ROWS: &[(&str, &str)] = &[
         (

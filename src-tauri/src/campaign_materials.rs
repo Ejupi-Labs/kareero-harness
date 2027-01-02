@@ -54,6 +54,8 @@ pub(crate) mod standalone_letter;
 
 pub(crate) const FILE: &str = "campaign-reviewed-materials.sqlite3";
 pub(crate) const APP: i64 = 0x4b434d54;
+/// The format versions of the catalogues this store recognizes.
+pub(crate) const VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7];
 pub(crate) const SCHEMA: &str = "CREATE TABLE material_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,draft_digest TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,docx BLOB NOT NULL,content_digest TEXT NOT NULL,save_attempted INTEGER NOT NULL CHECK(save_attempted IN (0,1))) STRICT";
 const RECORD_LIMIT: usize = 128 * 1024;
 const DOCX_LIMIT: usize = 512 * 1024;

@@ -1,6 +1,5 @@
 //! Profile and leaf custody for the document-owned SQLite stores.
 use crate::{
-    stopped_save::end_stopped_save,
     store_file::{StoreFile, Witness, directory_exists},
     vacancies::VacancyError,
 };
@@ -189,26 +188,34 @@ pub(crate) fn create_claimed_documents(
     .ok_or_else(VacancyError::store)
 }
 
-/// A document store as the shared rule of the ordinary stores knows it, and the
-/// table of a new one. Inspection custody and letter attempts are not ordinary
-/// stores: they keep refusing an empty file and a leftover journal.
-fn ordinary(kind: StoreKind, leaf: &'static str) -> Option<(OrdinaryStore<'static>, &'static str)> {
-    let (application_id, table) = match kind {
+/// A document store as the shared rule of the ordinary stores knows it, with the
+/// table of a new one and the format versions it opens. A leftover is rolled back
+/// only in a file of one of those versions. Inspection custody and letter attempts
+/// are not ordinary stores: they keep refusing an empty file and a leftover journal.
+fn ordinary(
+    kind: StoreKind,
+    leaf: &'static str,
+) -> Option<(OrdinaryStore<'static>, &'static str, &'static [i64])> {
+    let (application_id, table, opens): (_, _, &[i64]) = match kind {
         StoreKind::Documents => (
             crate::career_documents::APP,
             crate::career_documents::SCHEMA,
+            crate::career_documents::VERSIONS,
         ),
         StoreKind::History => (
             crate::career_history_drafts::APP,
             crate::career_history_drafts::SCHEMA,
+            &[1],
         ),
         StoreKind::Packet => (
             crate::campaign_document_packet::APP,
             crate::campaign_document_packet::SCHEMA,
+            &[1],
         ),
         StoreKind::Materials => (
             crate::campaign_materials::APP,
             crate::campaign_materials::SCHEMA,
+            crate::campaign_materials::VERSIONS,
         ),
         #[cfg(test)]
         StoreKind::InspectionCustody | StoreKind::LetterAttempt => return None,
@@ -217,18 +224,17 @@ fn ordinary(kind: StoreKind, leaf: &'static str) -> Option<(OrdinaryStore<'stati
         folder: "",
         file_name: leaf,
         application_id,
-        // The version of a first save. Which later ones open is decided by the
-        // store's own checks.
+        // The version of a first save.
         versions: &[1],
         owner_only: true,
     };
-    Some((store, table))
+    Some((store, table, opens))
 }
 
 /// Whether the document store holds only a first save which did not finish. A
 /// reader then answers as it does for a store which does not exist.
 pub(crate) fn unfinished_first_save(root: &Path, leaf: &'static str, kind: StoreKind) -> bool {
-    ordinary(kind, leaf).is_some_and(|(store, _)| store.look(root) == Found::UnfinishedFirstSave)
+    ordinary(kind, leaf).is_some_and(|(store, ..)| store.look(root) == Found::UnfinishedFirstSave)
 }
 
 fn store_lock(kind: StoreKind) -> &'static Mutex<()> {
@@ -293,13 +299,18 @@ fn open_guarded(
         };
     }
     let ordinary = kind.and_then(|kind| ordinary(kind, leaf));
-    if let Some((store, _)) = &ordinary {
+    if let Some((store, _, opens)) = ordinary {
         // A reader writes nothing and waits for nothing here, also while another
         // process is still filling the file.
         if !create && store.look(root) == Found::UnfinishedFirstSave {
             return Ok(None);
         }
-        end_stopped_save(root, leaf, store.application_id).map_err(|_| VacancyError::store())?;
+        OrdinaryStore {
+            versions: opens,
+            ..store
+        }
+        .end_stopped_save(root)
+        .map_err(|_| VacancyError::store())?;
     }
     for suffix in ["-wal", "-shm", "-journal"] {
         match fs::symlink_metadata(root.join(format!("{leaf}{suffix}"))) {
@@ -315,7 +326,7 @@ fn open_guarded(
         return Err(VacancyError::store());
     }
     let saved_here = match &ordinary {
-        Some((store, table)) if create => store
+        Some((store, table, _)) if create => store
             .create_and_identify(root, |db| db.execute(table, []).map(drop))
             .map_err(|_| VacancyError::store())?,
         _ => {
