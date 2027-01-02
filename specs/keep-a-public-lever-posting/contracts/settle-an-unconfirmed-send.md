@@ -61,7 +61,7 @@ Every path to a saved listing ends in one immediate transaction on the inbox, wh
 
 ## Earlier and later versions
 
-The protocol version stays 1, and the helper sends only answers which every released extension reads. An extension with this helper is never answered untruly and never saves a second copy. A helper from before this rule answers `UNAVAILABLE` for an attempt which it does not know or which is older than 24 hours.
+The protocol version stays 1, and the helper sends only answers which every released extension reads. An extension with this helper is never answered untruly and never saves a second copy. A helper from before this rule answers `UNAVAILABLE` for an attempt which it does not know, or which it knows as not saved and older than 24 hours.
 
 The paired helper is a copy in Kareero's data folder. Installing a newer Kareero does not replace it: the browser must be unpaired and paired again.
 
