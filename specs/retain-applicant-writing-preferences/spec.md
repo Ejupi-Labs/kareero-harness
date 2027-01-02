@@ -152,11 +152,12 @@ The action runs under the confirmed applicant and file checks of a save, with ex
 | The request is recorded and pending | Applies it under the same operation, with its comparison against the saved base. |
 | The result is in the database, without its history entry | Records the result. Nothing is applied twice. |
 
-Anything else is refused and left unchanged, including a database older or newer than the recorded step, a journal left outside a started save, and history bytes that no next entry could begin with. Finishing that itself stops can be repeated. Earlier directions and earlier letters are readable again afterwards.
+Anything else is refused and left unchanged, including a database older or newer than the recorded step, a journal left outside a started save, an active journal beside an empty database, which SQLite would delete, or one which records an original size of zero pages, whose rollback would cut the database to nothing, as for the [stores recovered at start](../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start), and history bytes that no next entry could begin with. Finishing that itself stops can be repeated. Earlier directions and earlier letters are readable again afterwards.
 
 - **FS-1** A stop at every recorded point, inside either transaction or partway through a history entry, can be finished to one consistent store, with at most one successor for the operation and the earlier sources unchanged.
 - **FS-2** Opening, describing the storage and Check leave every byte unchanged. Read custody cannot finish.
 - **FS-3** A database that the history does not describe stays refused and unchanged.
+- **FS-5** A database emptied beside the journal of a started save, and a journal which records no pages, are not offered and keep every byte when Finish is asked.
 - **FS-4** The view offers finishing only for a stopped save or a pending change the store holds, states the outcome and never submits new wording. Verified with renderer tests of the real view and command adapter.
 
 ## Enroll from the installed application

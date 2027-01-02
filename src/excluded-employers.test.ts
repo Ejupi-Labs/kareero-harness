@@ -779,7 +779,7 @@ it('opens notes for exact active and closed rows and requires discard before ret
     .mockResolvedValueOnce({ status: 'ready', editor: 'active-editor', text: null });
   const shelf = mountExcludedEmployers(root, {
     ...port, privateExperience: {
-      open, save: vi.fn(), remove: vi.fn(), check: vi.fn(),
+      open, save: vi.fn(), remove: vi.fn(), check: vi.fn(), recover: vi.fn(),
     },
   }, () => current);
   dispose = shelf.dispose;

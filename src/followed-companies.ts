@@ -236,9 +236,9 @@ export function mountFollowedCompanies(
     };
   }
 
-  function focusLease(
-    trigger: HTMLElement, paneSignal: AbortSignal, ignoreBlockedRepeat = false, duringFocusIn = false,
-  ) {
+  /** Whether focus is still this page's to move once an answer comes. A key which
+   * moves neither focus, the selection nor the reading position does not end it. */
+  function focusLease(trigger: HTMLElement, paneSignal: AbortSignal, duringFocusIn = false) {
     const temporary = new AbortController();
     const { signal } = temporary;
     const left = view.scrollX, top = view.scrollY;
@@ -267,13 +267,9 @@ export function mountFollowedCompanies(
         }
       });
     }
-    for (const event of ['focusin', 'pointerdown', 'visibilitychange']) {
+    for (const event of ['focusin', 'pointerdown', 'visibilitychange', 'input']) {
       doc.addEventListener(event, retire, { signal });
     }
-    doc.addEventListener('keydown', event => {
-      if (!(ignoreBlockedRepeat && event.defaultPrevented && event.repeat && verifiedOpeningActivationKey(event))) retire();
-    }, { signal });
-    if (ignoreBlockedRepeat) doc.addEventListener('input', retire, { signal });
     doc.addEventListener('selectionchange', () => {
       if (!sameSelection()) retire();
     }, { signal });
@@ -514,7 +510,7 @@ export function mountFollowedCompanies(
       }
       const token = reviewed;
       const originalReason = frozenReason;
-      const focus = focusLease(trigger, signal, true);
+      const focus = focusLease(trigger, signal);
       // A newer Check invalidates the displayed choice before it is sent.
       // Retry also consumes the local copy before awaiting native custody.
       retryChoice = null;
@@ -771,7 +767,7 @@ export function mountFollowedCompanies(
             root: noteRoot, target: { kind: 'company', evidence: value.evidence },
             employer: identity, port: notePort, current: admits,
             ordinary: companyNote ? {
-              captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, true, duringFocusIn),
+              captureFocus: (trigger, duringFocusIn) => focusLease(trigger, detailSignal, duringFocusIn),
               protectActivation: (controls, noteSignal) => protectActivationKeys(controls, noteSignal, true),
             } : undefined,
           });
@@ -932,7 +928,7 @@ export function mountFollowedCompanies(
         privateNote = undefined;
         disable(trigger, true);
         if (website) disable(website, true);
-        const focus = focusLease(trigger, detailSignal, true);
+        const focus = focusLease(trigger, detailSignal);
         sourceNotice.textContent = `Checking the official page for ${identity}…`;
         void native.checkOfficialSource(company.company, value.evidence, admits).then(result => {
           if (!stillReading()) { focus.release(); return; }
@@ -949,7 +945,7 @@ export function mountFollowedCompanies(
       });
       const readSaved = listen('read-saved', detailSignal, trigger => {
         if (!resolution || refreshing) return;
-        void reread(focusLease(trigger, detailSignal, true), trigger, resolution, true);
+        void reread(focusLease(trigger, detailSignal), trigger, resolution, true);
       });
       if (native.officialCompanyChecks) {
         sourceActions.add(checkOfficial);
@@ -958,7 +954,7 @@ export function mountFollowedCompanies(
       if (website && websiteNotice) {
         const readWebsite = listen('read-website', detailSignal, trigger => {
           if (!websiteNeedsReread || refreshing) return;
-          void reread(focusLease(trigger, detailSignal, true), trigger, 'website');
+          void reread(focusLease(trigger, detailSignal), trigger, 'website');
         });
         listen('open-source', detailSignal, trigger => {
           if (!admits() || openApplication?.busy() || !mayLeave()) return;
@@ -985,7 +981,7 @@ export function mountFollowedCompanies(
       if (openApplicationPort) {
         const refreshAfterSave = listen('read-after-draft', detailSignal, trigger => {
           if (!sourceRetired || refreshing) return;
-          void reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true);
+          void reread(focusLease(trigger, detailSignal), trigger, 'saved-draft', true);
         });
         sourceActions.add(refreshAfterSave);
         const opened = mountOpenApplication({
@@ -995,7 +991,7 @@ export function mountFollowedCompanies(
           current: sameEvidence, canPrepare: () => admits() && !sourceReadPending, port: openApplicationPort,
           showSource: (source, historical) => sourceEvidence(source, 'Official application instructions', true,
             undefined, historical ? 'h6' : 'h5'),
-          focusLease: target => focusLease(target, detailSignal, true),
+          focusLease: target => focusLease(target, detailSignal),
           protect: controls => protectActivationKeys(controls, detailSignal, true),
           onPrepare() {
             if (privateNote?.mayLeave() === false) return false;
@@ -1016,7 +1012,7 @@ export function mountFollowedCompanies(
           mayReadAgain: () => privateNote?.mayLeave() !== false,
           async onReadAgain(kept, trigger) {
             if (refreshing || sourceReadPending) return false;
-            return reread(focusLease(trigger, detailSignal, true), trigger, 'saved-draft', true, kept);
+            return reread(focusLease(trigger, detailSignal), trigger, 'saved-draft', true, kept);
           },
           focusRead() {
             // A read which is still running has not offered this yet.
@@ -1091,9 +1087,9 @@ export function mountFollowedCompanies(
               if (retry.hidden || !active() || rendered !== invalidated) return;
               const move = doc.activeElement === retry;
               if (move) heading.focus({ preventScroll: true });
-              void refresh(move ? focusLease(heading, signal, true) : undefined);
+              void refresh(move ? focusLease(heading, signal) : undefined);
             }, { signal });
-            await refresh(restoreFocus ? focusLease(heading, signal, true) : undefined);
+            await refresh(restoreFocus ? focusLease(heading, signal) : undefined);
           }
 
           function back() {

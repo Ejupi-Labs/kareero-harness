@@ -278,6 +278,17 @@ fn a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_rest
     assert!(!writing.join(MAIN).exists());
     assert!(!writing.join(JOURNAL).exists());
     assert_eq!(fs::read(&spent).unwrap(), consumed);
+    // The person's own action is the one named exception: a real stop leaves
+    // this state too, and with both files absent nothing is overwritten. It
+    // gives back no report, and saving alone keeps refusing.
+    with_protected_writing(&config, &location, WritingAccess::Write, |owner| {
+        report_store::complete_first_then(owner, &|| true, |_, _| Ok(()))
+    })
+    .unwrap();
+    assert_eq!(fs::metadata(writing.join(MAIN)).unwrap().len(), 0);
+    assert_eq!(fs::metadata(writing.join(JOURNAL)).unwrap().len(), 0);
+    assert_eq!(fs::read(&spent).unwrap(), consumed);
+    assert!(prepare().is_err());
     println!(
         "\nKAREERO_REPORT_STORAGE_CHECK a_consumed_unused_witness_cannot_return_to_first_use_after_its_prefix_is_restored"
     );

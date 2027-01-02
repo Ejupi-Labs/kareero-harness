@@ -16,8 +16,6 @@ Give a fresh account an independent, single-use exclusion owner during positivel
 
 ## Recovery at the next start
 
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md).
-
 At start, before the window opens, Kareero ends a stopped transaction of the exclusion store as it does for [application reports and private notes](../../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start), with the same two cases left alone: a journal beside an empty database, and a journal whose original size is zero pages. It never removes a journal which the owner record names. Each store returns its own result.
 
 A first exclusion which stopped is not set up again: no registered command writes this store, so nobody can reach that state in the ordinary application. [Never apply to this employer](../spec.md#never-apply-to-this-employer) does not use it; those exclusions are kept in the application history. The change which registers such a command must first add the action with [the shared words](../../finish-a-stopped-first-save/contracts/words-after-a-stopped-first-save.md). Until then the rule above stands: interrupted provisioning is not repaired through another submission or a passive read.

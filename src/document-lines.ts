@@ -16,6 +16,8 @@ export type DocumentLine = { text: string; provenance: LineSource; style: LineSt
 type Draft = { request: { kind: 'letter' | 'cv' }; paragraphs: Paragraph[]; contactDetails?: DocumentContactDetails };
 
 export const laterVersionWords = 'A newer version of Kareero saved this, so update Kareero to open it.';
+/** Why a two-column CV which reads from right to left offers equal columns only. */
+export const equalColumnsWords = 'This CV reads from right to left, so with your contact details Kareero offers equal columns only.';
 export const isLaterVersion = (reason: unknown) => reason === 'later_version';
 
 /** The name and the ways to reach the person can add this many lines to a document. */
@@ -79,6 +81,20 @@ export function sameContactDetails(value: { contactDetails?: unknown }, expected
 /** The lines of a two-column CV. Its full-width header starts with the name and details. */
 export function twoColumnLines({ paragraphs, contactDetails }: { paragraphs: Paragraph[]; contactDetails?: DocumentContactDetails }): DocumentLine[] {
   return documentLines({ request: { kind: 'cv' }, paragraphs, contactDetails });
+}
+
+/** Scripts whose letters read from right to left. */
+const rightToLeftLetter = /[\p{Script=Adlam}\p{Script=Arabic}\p{Script=Hanifi_Rohingya}\p{Script=Hebrew}\p{Script=Mandaic}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Syriac}\p{Script=Thaana}]/u;
+
+/**
+ * Whether more than half of the letters of a line read from right to left. The
+ * Word file marks such a line so even when it begins with a Latin name, where
+ * `dir="auto"` looks at that first letter alone.
+ */
+export function mostlyRightToLeft(text: string): boolean {
+  let balance = 0;
+  for (const letter of text.match(/\p{L}/gu) ?? []) balance += rightToLeftLetter.test(letter) ? 1 : -1;
+  return balance > 0;
 }
 
 /** Says above a list of lines that its first ones are the person's contact details. */

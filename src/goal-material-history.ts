@@ -14,6 +14,7 @@ import { createSavedCvPairs } from './saved-cv-pair';
 import { attachSavedCvPair } from './saved-cv-pair-view';
 import { attachSavedFileReader } from './saved-graphical-contents';
 import { resumeGraphicalDraft } from './graphical-cv-history-editor';
+import type { ContactAccess } from './document-contact-notices';
 import './goal-graphical-history.css';
 import { paintHistoryChoice, referenceCues, shortJobTitle } from './history-choice';
 import { laterVersionWords as laterReviewWords, unreadableReviewWords, type UnreadableReview } from './unreadable-review';
@@ -44,7 +45,8 @@ export type HistoryLetterEntry = LetterHistoryAnchor & { focusOnMount: boolean }
 export type HistoryGraphicalEntry = GraphicalFileReference & { focusOnMount: boolean };
 type HistoryDraftOptions = { workspace?: CvDraftWorkspace; makeId?: () => string;
   announce?: (text: string) => StatusPublication | void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined;
-  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter };
+  correctSource?: OpenCareerProfile; readSavedPages?: ReadSavedCvPages; writingPreferences?: WritingPreferenceAdapter;
+  contactDetails?: ContactAccess };
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke,
   initialLetter?: HistoryLetterEntry, initialGraphical?: HistoryGraphicalEntry, draftOptions: HistoryDraftOptions = {},
   focusOnMount = false) {
@@ -623,6 +625,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         initial: view, service: drafts, makeId: draftOptions.makeId ?? newGoalId, announce: draftOptions.announce,
         appStatus: draftOptions.appStatus, appStatusPublication: draftOptions.appStatusPublication,
         workspace: draftOptions.workspace, correctSource: draftOptions.correctSource, receipts: new SavedCvReceipts(goalId, call),
+        contactDetails: draftOptions.contactDetails,
         reviewIsValid, documentIsValid: validDocument, earlierFile: review.document!, backLabel: 'Back to document review history',
         async readEarlierSection(operation) {
           const page = await readMaterialPage(call, goalId, null, operation.operationId);
@@ -1033,6 +1036,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       review: structuredClone(file), call, workspace: draftOptions.workspace, active,
       announce: draftOptions.announce, appStatus: draftOptions.appStatus,
       appStatusPublication: draftOptions.appStatusPublication, correctSource: draftOptions.correctSource,
+      contactDetails: draftOptions.contactDetails,
       onBack: () => returnToHistory(),
       onGraphicalHistory: returnToHistory,
     }).catch(() => null);

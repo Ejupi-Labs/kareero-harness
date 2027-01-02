@@ -1,8 +1,9 @@
 import { futureDay, futureDayMessage, localDay } from './calendar-days';
 import { previousReportSaves, registeredPreviousReportSaves, type PreviousReportSaves, type OriginalReportReceipt } from './previous-report-saves';
 import { invoke } from '@tauri-apps/api/core';
-import { personalApplicationReports, type PersonalReports } from './personal-application-reports';
-import { mountPersonalReportHistory } from './personal-report-history-view';
+import { personalApplicationReports, type PersonalReports, type StoppedReports } from './personal-application-reports';
+import { holdStoppedAction, stoppedActionDone, stoppedSaveBlock, type StoppedAction, type StoppedState } from './stopped-first-save';
+import { mountPersonalReportHistory, type StoppedHandling } from './personal-report-history-view';
 import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { personalReportChanges } from './personal-report-changes';
 import { personalReportResponses } from './personal-report-responses';
@@ -387,23 +388,93 @@ export function mountPriorApplicationHistory(
   }
 
   let personalView: ReturnType<typeof mountPersonalReportHistory> | undefined;
-  function showPage(page: HistoryPage | PersonalReports, after: string | null) {
-    loading = false;
-    if ('originals' in page) {
-      if (entry) {
-        leave.onclick = () => back(true);
-        personalView = mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
-          personalReportResponses(call, posting), page, lifetime.signal, currentPosting, campaignEmailHistory ? {
-            read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
-            readReplies: async (child, reference) => checkedCampaignHistoryReplies(
-              await call('read_prior_campaign_replies', { input: { entry: child } }), posting, reference),
-            withdraw: withdrawPersonalHistory,
-            openReply: replyHistory?.handoff,
-            originalAcceptance: replyHistory?.originalAcceptance,
-          } : undefined);
+  let viewLifetime = new AbortController();
+  lifetime.signal.addEventListener('abort', () => viewLifetime.abort());
+  function showPersonal(view: PersonalReports, recovered?: StoppedHandling['recovered']) {
+    if (!entry) return;
+    leave.onclick = () => back(true);
+    viewLifetime = new AbortController();
+    personalView = mountPersonalReportHistory(section, title, leave, posting, entry, personal, personalReportChanges(call, posting),
+      personalReportResponses(call, posting), view, viewLifetime.signal, currentPosting, campaignEmailHistory ? {
+        read: async child => checkedCampaignEmail(await call('read_prior_campaign_email', { input: { entry: child } }), posting),
+        readReplies: async (child, reference) => checkedCampaignHistoryReplies(
+          await call('read_prior_campaign_replies', { input: { entry: child } }), posting, reference),
+        withdraw: withdrawPersonalHistory,
+        openReply: replyHistory?.handoff,
+        originalAcceptance: replyHistory?.originalAcceptance,
+      } : undefined, { halted: haltPersonal, recovered });
+  }
+
+  // The choices of a report whose save stopped, readable while its reports are not.
+  function chosen(request: ReportRequest) {
+    const list = element('dl');
+    list.className = 'vacancy-facts';
+    list.append(element('dt', 'Reported channel'), element('dd', channelLabels[request.reportedChannel]),
+      element('dt', 'Application date'), element('dd', request.applicationDate ?? 'Unknown'));
+    return [element('h2', 'What you chose for the report'), list];
+  }
+
+  function showStopped(state: StoppedState, unsaved?: ReportRequest, unanswered = false) {
+    viewLifetime.abort();
+    personalView = undefined;
+    leave.onclick = () => back(true);
+    const block = stoppedSaveBlock(doc, { record: 'report', state, unanswered,
+      press: (pressed, action) => { void recover(pressed, action, state, unsaved); } });
+    const [explanation, ...controls] = block.elements;
+    content.replaceChildren(explanation, ...(unsaved ? chosen(unsaved) : []), ...controls);
+    content.removeAttribute('aria-busy');
+    section.classList.remove('personal-application-history');
+    // Moving the heading or Back would drop the focus which is on them.
+    const focused = doc.activeElement === title ? title : doc.activeElement === leave ? leave : null;
+    section.replaceChildren(title, context, content, status, leave);
+    focused?.focus({ preventScroll: true });
+    section.removeAttribute('aria-busy');
+    status.textContent = block.status;
+    return block.button;
+  }
+
+  function haltPersonal(state: StoppedState, unsaved?: ReportRequest) {
+    presentOutsideSelection([section], () => {
+      const focused = doc.activeElement;
+      const owns = focused === doc.body || section.contains(focused) && focused !== leave;
+      const next = showStopped(state, unsaved);
+      if (owns) (next ?? title).focus();
+    });
+  }
+
+  let recovering = false;
+  async function recover(pressed: HTMLButtonElement, action: StoppedAction, state: StoppedState, unsaved?: ReportRequest) {
+    if (!live || !entry || recovering) return;
+    recovering = true;
+    if (doc.activeElement === doc.body) pressed.focus();
+    const held = holdStoppedAction(pressed, 'report', action, content);
+    status.textContent = held.status;
+    content.setAttribute('aria-busy', 'true');
+    let reply: PersonalReports | StoppedReports | null = null;
+    try { reply = await waitForNativeResponse(entry.useCurrent(child => personal.recover(child, action)), 10_000); }
+    catch { /* The action may have got through. The same button can be pressed again. */ }
+    if (!live) return;
+    presentOutsideSelection([content, status], () => {
+      recovering = false;
+      const owns = held.ownsFocus();
+      if (reply?.kind === 'available') {
+        // A report which the posting still lists is finished there, never entered again.
+        const back = unsaved && reply.newReport && !reply.originals.some(item => item.requestId === unsaved.requestId)
+          ? unsaved : undefined;
+        showPersonal(reply, { status, outcome: stoppedActionDone('report', state, !!back), unsaved: back });
+        if (owns) title.focus();
+        return;
       }
-      return;
-    }
+      const now = reply?.state ?? state;
+      const next = showStopped(now, unsaved, now === state);
+      if (owns) (next ?? title).focus();
+    });
+  }
+
+  function showPage(page: HistoryPage | PersonalReports | StoppedReports, after: string | null) {
+    loading = false;
+    if ('kind' in page && page.kind === 'stopped') { showStopped(page.state); return; }
+    if ('originals' in page) { showPersonal(page); return; }
     cursor = 'continuation' in page ? page.continuation ?? null : null;
     if (cursor) seenCursors.add(cursor);
     const additions = page.reports.map(report => {
@@ -445,7 +516,7 @@ export function mountPriorApplicationHistory(
   async function readPage(after: string | null) {
     try {
       if (!entry || !await currentPosting() || !live) throw new Error('Unavailable');
-      let page: HistoryPage | PersonalReports | null;
+      let page: HistoryPage | PersonalReports | StoppedReports | null;
       try {
         const raw = await waitForNativeResponse(entry.useCurrent(child => reports
           ? reports.read(child, after)
@@ -456,7 +527,7 @@ export function mountPriorApplicationHistory(
         // The separate, local authority can still establish personal reports
         // when there is no complete attempt reader. Never splice in a page.
         if (after || reports || originalSaves || !live || !await currentPosting() || !live) throw new Error('Unavailable');
-        page = await waitForNativeResponse(entry.useCurrent(child => personal.read(child)), 10_000);
+        page = await waitForNativeResponse(entry.useCurrent(child => personal.observe(child)), 10_000);
         if (!live) return;
       }
       if (!page) throw new Error('Unavailable');
@@ -475,13 +546,6 @@ export function mountPriorApplicationHistory(
         message.textContent = after ? 'More reported applications are unavailable. Try again.'
         : replyHistory?.originalAcceptance ? 'Original application history unavailable for this posting.'
         : 'Application history unavailable';
-        if (!after && entry) {
-          const earlier = doc.createElement('p');
-          earlier.textContent = 'A Career profile confirmed with an earlier Kareero version cannot open this history yet. '
-            + 'If Kareero was closed while your first report was being saved, this history can also stay unavailable in this version. '
-            + 'Nothing saved is removed.';
-          message.after(earlier);
-        }
         if (after) more.removeAttribute('aria-disabled');
         reportRows.removeAttribute('aria-busy');
         section.removeAttribute('aria-busy');

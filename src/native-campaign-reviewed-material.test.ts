@@ -117,6 +117,29 @@ describe('native reviewed campaign material adapter', () => {
     } finally { view.dispose(); }
   });
 
+  it('says that nothing was prepared when the desktop refuses unreadable contact details', async () => {
+    const root = document.body.appendChild(document.createElement('main'));
+    const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async name => {
+      if (name === 'list_profile_facts') return { facts: [fact] };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'read_campaign_cv_draft') return null;
+      if (name === 'review_campaign_material') throw 'contact_details_unreadable';
+      throw new Error('Unexpected command ' + name);
+    });
+    const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call, makeId: () => operation.operationId });
+    const control = (key: string) => root.querySelector<HTMLButtonElement>(`[data-material-focus="${key}"]`);
+    try {
+      view.mount(root); await flush();
+      const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!;
+      lang.value = 'it'; lang.dispatchEvent(new Event('input'));
+      control('fact-' + fact.id)!.click(); await flush();
+      control('review')!.click(); await flush();
+      expect(root.textContent).toContain('Kareero could not read your contact details, so nothing was prepared.');
+      expect(control('check-review')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
   it.each(['confirmed Save', 'explicit Check after uncertain Save'] as const)('uses the intentional generic Materials path for %s', async path => {
     const root = document.createElement('main'); document.body.append(root);
     const call = vi.fn<(name: string, args?: Record<string, unknown>) => Promise<unknown>>(async (name, args) => {

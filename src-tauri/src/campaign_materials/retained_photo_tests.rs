@@ -1682,3 +1682,170 @@ fn the_application_start_up_deletes_leftover_pictures() {
         assert_eq!(kept_pictures(root), identities([&current]));
     });
 }
+
+const CONTRACT: &str =
+    include_str!("../../../specs/compose-graphical-cv-variant/contracts/save-two-column-cv.md");
+
+/// The blocks of markup under "Exact markup", in the order of the contract.
+fn contract_markup() -> Vec<Vec<&'static str>> {
+    let section = CONTRACT.split_once("### Exact markup").unwrap().1;
+    let section = section.split_once("\n## ").map_or(section, |parts| parts.0);
+    let mut blocks = Vec::new();
+    let mut open: Option<Vec<&str>> = None;
+    for line in section.lines() {
+        match open.as_mut() {
+            Some(_) if line == "```" => blocks.push(open.take().unwrap()),
+            Some(block) => block.push(line),
+            None if line == "```xml" => open = Some(Vec::new()),
+            None => {}
+        }
+    }
+    blocks
+}
+
+/// The markup of the contract with only the marks which `written` has.
+fn with_the_marks_of(template: &str, written: &str) -> String {
+    let mut markup = template.to_owned();
+    for (mark, held) in [
+        ("<w:bidi/>", written.contains("<w:bidi/>")),
+        ("<w:rtl/>", written.contains("<w:bidi/>")),
+        (
+            r#"<w:jc w:val="right"/>"#,
+            written.contains(r#"<w:jc w:val="right"/>"#),
+        ),
+    ] {
+        if !held {
+            markup = markup.replace(mark, "");
+        }
+    }
+    markup
+}
+
+/// Requires the whole document part to be what the contract gives, and tells
+/// which kinds of markup it holds.
+fn follows_the_contract(bytes: &[u8]) -> std::collections::BTreeSet<&'static str> {
+    let blocks = contract_markup();
+    let [start, name, line, job, closing, break_line, photo, section] = blocks.as_slice() else {
+        panic!("the contract gives {} blocks of markup", blocks.len());
+    };
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let mut held = std::collections::BTreeSet::new();
+    let mut rest = xml.strip_prefix(start[0]).expect("the start of the part");
+    while rest.starts_with("<w:p>") {
+        let end = rest.find("</w:p>").unwrap() + "</w:p>".len();
+        let (paragraph, after) = rest.split_at(end);
+        rest = after;
+        let mut paragraph = paragraph.to_owned();
+        if let Some(from) = paragraph.find("<w:r><w:br/><w:drawing>") {
+            let size = |name: &str| {
+                let value = paragraph.split_once("<wp:extent ").unwrap().1;
+                let value = value.split_once(name).unwrap().1;
+                value.split_once('"').unwrap().0.to_owned()
+            };
+            let picture = photo[0]
+                .replace("{width}", &size(r#"cx=""#))
+                .replace("{height}", &size(r#"cy=""#));
+            let to = paragraph.len() - "</w:p>".len();
+            assert_eq!(paragraph[from..to], picture, "the photo");
+            paragraph.replace_range(from..to, "");
+            held.insert("photo");
+        }
+        let text = paragraph
+            .split_once(r#"<w:t xml:space="preserve">"#)
+            .unwrap()
+            .1
+            .split_once("</w:t>")
+            .unwrap()
+            .0;
+        let kinds: Vec<_> = [
+            ("name", name[0]),
+            ("line", line[0]),
+            ("job title", job[0]),
+            ("closing job title", closing[0]),
+            ("closing narrative", closing[1]),
+            ("column break", break_line[0]),
+        ]
+        .into_iter()
+        .filter(|(_, template)| {
+            with_the_marks_of(template, &paragraph).replace('…', text) == paragraph
+        })
+        .map(|(kind, _)| kind)
+        .collect();
+        assert_eq!(kinds.len(), 1, "a paragraph of the file, {kinds:?}");
+        held.insert(kinds[0]);
+    }
+    let width = |after: &str| {
+        let value = rest.split_once(after).unwrap().1;
+        value.split_once('"').unwrap().0
+    };
+    let left = width(r#"<w:col w:w=""#);
+    let right = width(r#"w:space="360"/><w:col w:w=""#);
+    assert!(
+        [("4333", "4333"), ("5070", "3596"), ("3596", "5070")].contains(&(left, right)),
+        "the widths"
+    );
+    let columns = section[0].replace("{left}", left).replace("{right}", right);
+    let columns = with_the_marks_of(&columns, rest);
+    assert_eq!(rest, format!("{columns}</w:body></w:document>"));
+    held
+}
+
+#[test]
+fn a_two_column_cv_with_details_is_written_as_the_contract_gives_it() {
+    use crate::{
+        campaign_materials::kept_word_files::as_written_here,
+        packet_export::graphical_cv::{ColumnWidths, compose_retained},
+    };
+
+    let on_the_right =
+        include_bytes!("plain_cv_comparison_tests/saved_word_files/contact-cv-two-column.docx");
+    let on_the_left = include_bytes!(
+        "plain_cv_comparison_tests/saved_word_files/contact-cv-two-column-narrative.docx"
+    );
+    let mut held = follows_the_contract(on_the_right);
+    held.append(&mut follows_the_contract(on_the_left));
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let view = cv_with_details(directory.path(), true).await;
+        let draft = &view.review.draft;
+        let second = Some(&draft.request.facts[1]);
+        let written = compose_retained(draft, ColumnWidths::Equal, second, None).unwrap();
+        if let Some(folder) = std::env::var_os("KAREERO_CONTACT_DETAILS_OUTPUT") {
+            let name = "contact-cv-two-column-narrative.docx";
+            std::fs::write(Path::new(&folder).join(name), &written).unwrap();
+        }
+        // Block version 1 is written this way forever.
+        assert_eq!(written, as_written_here(on_the_left));
+        let asset = synthetic_asset();
+        let picture = asset
+            .render(cv_photo::PhotoMode::Fit, asset.centered_crop())
+            .unwrap();
+        for widths in [
+            ColumnWidths::Equal,
+            ColumnWidths::WiderLeft,
+            ColumnWidths::WiderRight,
+        ] {
+            let bytes = compose_retained(draft, widths, second, Some(&picture)).unwrap();
+            held.append(&mut follows_the_contract(&bytes));
+        }
+    });
+    // No markup of the contract is left unread.
+    assert_eq!(
+        held.into_iter().collect::<Vec<_>>(),
+        [
+            "closing job title",
+            "closing narrative",
+            "column break",
+            "job title",
+            "line",
+            "name",
+            "photo",
+        ]
+    );
+}

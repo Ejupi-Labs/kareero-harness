@@ -4012,6 +4012,52 @@ async function openNoteForHeldSave() {
   return { text, field, saveReply, renewal, actions, save: companyButton('Save note') };
 }
 
+// Neither a second press of the busy button nor Control moves anything.
+const stillKeys: [string, KeyboardEventInit][] = [
+  ['a second Return', {}], ['Control', { key: 'Control', code: 'ControlLeft' }],
+];
+
+it.each(stillKeys)('moves focus on after an ordinary note Save despite %s', async (_, keys) => {
+  const { saveReply, save, field } = await openNoteForHeldSave();
+  activateCompanyControlWithReturn(save);
+  await vi.waitFor(() => expect(field.readOnly).toBe(true));
+  companyReturn(save, {}, 'keyup');
+  if (companyReturn(save, keys) && !keys.key) save.click();
+  saveReply.resolve({ status: 'recorded', editor: id(452) });
+  await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Edit note')));
+});
+
+it.each(stillKeys.flatMap(([name, keys]) => ['the pressed button', 'Close private note']
+  .map(on => [name, on, keys] as const)))(
+  'moves focus on after a note set up despite %s on %s', async (_, on, keys) => {
+    enableCompanyNotes();
+    const reply = deferred<unknown>();
+    const call = vi.fn<Invoke>(async (command, args) => {
+      if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+      if (command === 'read_followed_company') return beforeOfficialCheck;
+      if (command === 'visit_company_note') {
+        return (args?.input as { action: string }).action === 'set-up'
+          ? reply.promise : { status: 'set-up-again' };
+      }
+      return nativeCompanyRoute(command);
+    });
+    await openCompanyDetail(call, railCompany, false);
+    await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+    pressPrivateNote('Open private note');
+    await vi.waitFor(() => expect(companyButton('Set up private notes again')).toBeTruthy());
+    const button = pressPrivateNote('Set up private notes again');
+    let pressed = button;
+    if (on === 'Close private note') {
+      pressed = companyButton('Close private note');
+      pressed.focus();
+    }
+    if (companyReturn(pressed, keys) && !keys.key) pressed.click();
+    reply.resolve({ status: 'ready', editor: id(451), text: null });
+    await vi.waitFor(() => expect(document.activeElement).toBe(companyButton('Add note')));
+    expect(call.mock.calls.filter(([name]) => name === 'visit_company_note')).toHaveLength(2);
+  },
+);
+
 it.each(['original submitter', 'canceled click and different submitter'] as const)(
   'binds the note Save across a native click checkpoint only for the %s', async mode => {
     const { text, field, saveReply, actions, save } = await openNoteForHeldSave();
@@ -5475,21 +5521,28 @@ it.each(['changed', 'unavailable', 'wrong_publisher'] as const)(
       .toContain('only while its official source is confirmed. A note you saved is kept.'));
   });
 
-it('says which profile cannot keep private notes when a note is unavailable', async () => {
+it('names the storage a profile lacks and offers nothing for it', async () => {
   enableCompanyNotes();
+  let answer = 'no-storage';
   const call = vi.fn<Invoke>(async command => {
     if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
     if (command === 'read_followed_company') return beforeOfficialCheck;
-    if (command === 'visit_company_note') return { status: 'unavailable' };
+    if (command === 'visit_company_note') return { status: answer };
     return nativeCompanyRoute(command);
   });
   await openCompanyDetail(call, railCompany, false);
   await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
   pressPrivateNote('Open private note');
-  await vi.waitFor(() => expect(root.querySelector('.private-experience')!.textContent)
-    .toContain('A Career profile confirmed with an earlier Kareero version cannot keep private notes yet.'));
-  expect(root.querySelector('.private-experience')!.textContent)
-    .toContain('closed while your first note was being saved, private notes can also stay unavailable');
+  const shown = () => root.querySelector('.private-experience')!.textContent;
+  await vi.waitFor(() => expect(shown()).toContain('This Career profile has no storage for private notes.'));
+  expect([...root.querySelectorAll('.private-experience button')].map(button => button.textContent))
+    .toEqual(['Close private note']);
+  answer = 'unavailable';
+  companyButton('Close private note').click();
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(shown()).toContain('The private note is unavailable.'));
+  expect(shown()).not.toContain('earlier Kareero version');
+  expect(shown()).not.toContain('first note was being saved');
 });
 
 type DraftReply = (operation: string) => unknown;

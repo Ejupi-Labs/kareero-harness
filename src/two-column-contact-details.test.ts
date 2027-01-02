@@ -180,6 +180,47 @@ describe('the pages which show a two-column CV with contact details', () => {
     expect(other.panel().textContent).toContain(why);
   });
 
+  it('draws the columns of a CV which stands on the right from the right, as its file shows them', async () => {
+    const drawn = async (right: boolean) => {
+      document.body.replaceChildren();
+      const view = signedView();
+      if (right) view.equalColumnsOnly = true;
+      const page = openLayout(view);
+      await page.generate();
+      const grouping = page.panel().querySelector<HTMLElement>('.cv-layout-columns')!;
+      return { dir: grouping.dir, names: [...grouping.querySelectorAll('h4')].map(node => node.textContent),
+        entries: [...grouping.querySelectorAll<HTMLElement>('[data-layout-paragraph]')].map(node => node.dir),
+        header: [...page.panel().querySelectorAll<HTMLElement>('.cv-layout-sheet > [data-layout-paragraph]')]
+          .map(node => ({ dir: node.dir, fromRight: node.matches('[data-from-right] > *') })),
+        read: page.sheet().map(node => node.textContent) };
+    };
+    const left = await drawn(false), right = await drawn(true);
+    expect(left.header.every(line => !line.fromRight)).toBe(true);
+    // The header above the columns stands on the right too, as the file puts it.
+    expect(right.header.every(line => line.fromRight && line.dir === 'auto')).toBe(true);
+    expect(left.dir).toBe('');
+    expect(left.names).toEqual(['Left column', 'Right column']);
+    expect(right.dir).toBe('rtl');
+    expect(right.names).toEqual(['Right column', 'Left column']);
+    expect(right.entries.every(dir => dir === 'auto')).toBe(true);
+    // The order in which the lines are read stays.
+    expect(right.read).toEqual(left.read);
+  });
+
+  it('reads a line from the right when most of its letters do, as its file does', async () => {
+    const view = signedView();
+    view.equalColumnsOnly = true;
+    // A Latin name stands first in a line which is mostly Hebrew.
+    const mixed = 'Excel \u05e0\u05d9\u05d4\u05d5\u05dc \u05de\u05dc\u05d0\u05d9 \u05d9\u05d5\u05de\u05d9';
+    const latin = 'Counted \u05de\u05dc\u05d0\u05d9 cartons';
+    view.review.draft.contactDetails!.lines = [mixed, latin];
+    const page = openLayout(view);
+    await page.generate();
+    const direction = (words: string) => page.sheet().find(node => node.textContent === words)!.dir;
+    expect(direction(mixed)).toBe('rtl');
+    expect(direction(latin)).toBe('auto');
+  });
+
   it('looks as before without them and says when only a newer version reads the CV', async () => {
     const view = structuredClone(draftFixture());
     const page = openLayout(view, async () => ({ ok: false, reason: 'later_version' }));

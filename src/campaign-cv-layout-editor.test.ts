@@ -119,6 +119,39 @@ function fileSequence(source = draftFixture(), makeId?: () => string, receipts?:
   return { ...f, call, click, action, start, operation, review, saved, photoCall, photoReply, off };
 }
 
+it.each(['pending', 'committed', 'none'] as const)(
+  'holds the layouts back only for a wording save which can still be saved: %s', async state => {
+    const draft = structuredClone(draftFixture());
+    const unused = async () => ({ ok: false as const, reason: 'Unexpected operation' });
+    const latest = vi.fn(async () => ({ ok: true as const, value: state === 'none' ? null : { outcome: { state },
+      wording: { request: { parent: draft.head.operation } } } as never }));
+    const f = openEditor(draft, { overrides: { wording: { review: unused, stage: unused, check: unused, commit: unused, latest } } });
+    f.opener().focus(); f.opener().click(); await flushRestore();
+    const words = 'Check saved CV wording before comparing layouts.';
+    if (state !== 'pending') {
+      expect(f.panel()).toBeTruthy();
+      expect(f.host.textContent).not.toContain(words);
+      return;
+    }
+    expect(f.panel()).toBeNull();
+    expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(f.opener().getAttribute('aria-describedby')!)!.textContent).toBe(words);
+    expect(cvControl(f.host, 'wording-check').textContent).toBe('Check saved CV wording');
+    expect(document.activeElement).toBe(f.opener());
+    f.opener().click(); await flushRestore();
+    expect(latest).toHaveBeenCalledTimes(1);
+  });
+
+it('says at the review of a two-column file that only equal columns are offered', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  f.call.mockRejectedValueOnce('equal_columns_only');
+  f.click('Review graphical CV'); await flushRestore();
+  expect(f.panel().textContent).toContain(
+    'This CV reads from right to left, so with your contact details Kareero offers equal columns only.');
+  expect(f.panel().textContent).not.toContain('Review not confirmed');
+});
+
 it.each(['Campaign', 'Panta'])('reviews and explicitly saves only the two-column file in %s', async entry => {
   const source = entry === 'Campaign' ? draftFixture() : draftFixture({
     selection: draftContext.selection, assessmentId: draftContext.assessmentId, pantaContextId: fixtureId(911),
@@ -951,7 +984,8 @@ it('keeps an independent local order and wording while a retained Check is delay
   const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: saved }));
   checkFile.mockReturnValueOnce(delayed);
   const unrelated = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected wording write' }));
-  const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest: unrelated };
+  const latest = vi.fn(async () => ({ ok: true as const, value: null }));
+  const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest };
   const f = openEditor(initial, { overrides: { checkFile, wording },
     documentIsValid: value => JSON.stringify(value) === JSON.stringify(saved.document) });
   const compare = f.opener();
@@ -985,9 +1019,14 @@ it('keeps an independent local order and wording while a retained Check is delay
   activateCv(f.host, 'file-check'); await flushRestore();
   expect(checkFile).toHaveBeenCalledTimes(2);
   expect(f.editor.confirmedFileReceipt()).toEqual(saved);
-  f.open(); f.back();
+  // With a wording service the latest wording save is read before the layouts open.
+  f.opener().focus(); f.opener().click(); await flushRestore();
+  expect(f.panel()).toBeTruthy(); expect(f.panel().contains(document.activeElement)).toBe(true);
+  f.back();
   expect(document.activeElement).toBe(f.opener());
   expect(f.previewLayout).not.toHaveBeenCalled();
   expect(unrelated).not.toHaveBeenCalled();
+  // Only the press which could open the layouts read it.
+  expect(latest).toHaveBeenCalledExactlyOnceWith(initial.binding);
   expect(f.other).not.toHaveBeenCalled();
 });
