@@ -1780,6 +1780,20 @@ impl StoppedList {
         assert_eq!(shelf["companies"][0]["name"], "Alder Works");
     }
 
+    /// Stop a write in the database of the latest attempt, in a second process.
+    /// SQLite deletes a journal beside an empty database and makes another, so
+    /// the bytes which it leaves go back into the recorded journal file.
+    fn stop_in_the_recorded_journal(&self, stop: impl FnOnce(&Path)) {
+        let journal = journal_of(&self.database());
+        let recorded = self.writing().join("recorded-journal");
+        fs::hard_link(&journal, &recorded).unwrap();
+        stop(&self.database());
+        fs::write(&recorded, fs::read(&journal).unwrap()).unwrap();
+        fs::rename(&recorded, &journal).unwrap();
+        // A rename onto another name of the same file does nothing.
+        let _ = fs::remove_file(&recorded);
+    }
+
     fn refuses(&self, earlier: &[ConfirmedFollow]) {
         let saved = self.everything();
         for follow in earlier {
@@ -1827,7 +1841,7 @@ fn set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves() {
 
     // A transaction which wrote pages and never committed.
     let third = list.roll_back();
-    stop_a_save(test, &list.database(), SYNCED_CHANGE);
+    list.stop_in_the_recorded_journal(|database| stop_a_save(test, database, SYNCED_CHANGE));
     let abandoned = list.folder();
     let kept = folder_bytes(&abandoned);
     list.set_up(true);
@@ -1870,8 +1884,7 @@ fn set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself() 
 
     // The first journal sync of the first follow, before any page.
     let third = list.roll_back();
-    fs::write(journal_of(&list.database()), []).unwrap();
-    stop_a_first_save(test, &list.database());
+    list.stop_in_the_recorded_journal(|database| stop_a_first_save(test, database));
 
     // The action stops after its new entry, before the registry row.
     let before = list.events().len();
@@ -2027,6 +2040,9 @@ fn finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing() 
 #[test]
 #[ignore = "needs an isolated account"]
 fn a_full_company_log_offers_no_further_set_up() {
+    use crate::applicant_enrollment_bootstrap::linux::anchor::{
+        report_store::experience_store, route_checks,
+    };
     let list = StoppedList::confirm();
     list.stop_after("migration_started");
     list.set_up(false);
@@ -2043,5 +2059,19 @@ fn a_full_company_log_offers_no_further_set_up() {
     assert!(attempts >= 2);
     list.offers_nothing();
     assert!(list.log() == full);
+    // The long log leaves the profile and its other private stores usable.
+    let company = Uuid::new_v4();
+    let note = experience_store::Change::save(None, "Synthetic private note".into()).unwrap();
+    with_protected_writing(
+        &list.config,
+        &list.location,
+        WritingAccess::Write,
+        |owner| {
+            route_checks::few_in_each_answer(|| {
+                experience_store::commit(owner, company, &|| true, &note)
+            })
+        },
+    )
+    .unwrap();
     println!("\nKAREERO_COMPANY_WRITE_CHECK a_full_company_log_offers_no_further_set_up");
 }

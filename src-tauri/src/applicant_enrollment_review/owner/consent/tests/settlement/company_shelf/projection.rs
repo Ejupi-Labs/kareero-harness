@@ -526,6 +526,8 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
         assert_company_shelf_wire(&location, &native, goal, outcome, eligible)
     };
     let unavailable = json!({"status":"unavailable"});
+    // The log, the registry and the files can be read and do not belong together.
+    let unusable = json!({"status":"unusable"});
     let empty_wire = json!({"status":"empty"});
     check(first, json!({"status":"first_review"}), true);
     let stray = writing.join(format!("followed-companies-{}", Uuid::new_v4().simple()));
@@ -537,20 +539,20 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     check(first, unavailable.clone(), false);
     let (migration, heads, frames) = fixture_chain(initial.clone(), None);
     write_extension(&control, &prefix, &frame_bytes(&frames[0]));
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     write_extension(&control, &prefix, &migration);
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     fixture_registry_row(&registry, &frames[1], heads[0], "never_used");
     check(first, empty_wire.clone(), false);
 
     let pair = CompanyPairFixture::create(writing, &initial);
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     pair.initialize(&initial);
     let (extension, heads, frames) = fixture_chain(initial.clone(), Some((&pair, &first_follow)));
     fixture_registry_row(&registry, &frames[6], heads[5], "ready");
     let incomplete: Vec<u8> = frames[..6].iter().flat_map(frame_bytes).collect();
     write_extension(&control, &prefix, &incomplete);
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     write_extension(&control, &prefix, &extension);
     check(first, empty_wire.clone(), false);
 
@@ -598,7 +600,7 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     }
 
     fixture_registry_row(&registry, &frames[6], [91; 32], "ready");
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     assert_eq!(
         read_returning(&config, &location, |snapshot| snapshot.original).unwrap(),
         receipt
@@ -607,9 +609,9 @@ fn original_company_reader_requires_reconciled_lifecycle_and_current_goal() {
     let journal = pair.directory.join(JOURNAL);
     let moved = pair.directory.join("original-journal");
     fs::rename(&journal, &moved).unwrap();
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     fs::copy(&moved, &journal).unwrap();
-    check(first, unavailable.clone(), false);
+    check(first, unusable.clone(), false);
     fs::remove_file(&journal).unwrap();
     fs::rename(&moved, &journal).unwrap();
     check(first, label("rail.test"), false);

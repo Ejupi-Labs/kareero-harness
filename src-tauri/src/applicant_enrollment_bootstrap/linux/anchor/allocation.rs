@@ -1385,14 +1385,15 @@ pub(super) fn with_protected_writing<T>(
     )
 }
 
+/// The digest of the whole log: the enrollment's records and, once a company
+/// was followed, its entries, which grow with every abandoned attempt.
 fn preparation_digest(log: &File) -> Result<[u8; 32], Unconfirmed> {
+    let limit = MAX_CONTROL_BYTES + 65_536;
     let mut original = log.try_clone()?;
     original.rewind()?;
     let mut bytes = Vec::new();
-    original
-        .take(MAX_CONTROL_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_CONTROL_BYTES {
+    original.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(Unconfirmed);
     }
     Ok(Sha256::digest(bytes).into())
