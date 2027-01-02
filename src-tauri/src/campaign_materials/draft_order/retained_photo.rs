@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 mod journal;
 mod recipe;
+mod unused_pages;
 use journal::Snapshot;
 pub(super) use recipe::{Decision, Evidence};
 use recipe::{Mode, Photo, Square, StoredPhoto};
@@ -195,6 +196,10 @@ impl Desk {
 pub(crate) struct PhotoEditor {
     desk: Mutex<Desk>,
     page: AtomicU64,
+    /// Only one filling of unused pages runs at a time.
+    filling: Mutex<()>,
+    /// A change was refused, and what it may have left is not filled yet.
+    refused: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -464,16 +469,38 @@ fn change(
     Ok(result)
 }
 
-/// Each kept picture leaves in a save of its own. Another process waits for this
-/// store for a limited time only, so it gets a turn between two of them.
-const BETWEEN_DELETIONS: Duration = Duration::from_millis(150);
+/// Each kept picture leaves in a save of its own, and unused pages are filled
+/// in portions. Another process waits for this store for a limited time only,
+/// so it gets a turn between two such saves.
+const BETWEEN_SAVES: Duration = Duration::from_millis(150);
 
-/// One save which deletes one picture, or finds nothing to delete.
-fn delete_in_one_save(
+/// One small save of its own, which tells what its caller asks about it.
+fn in_one_save(
     root: &Path,
-    delete: impl FnOnce(&Connection) -> Result<bool, Error>,
+    save: impl FnOnce(&Connection) -> Result<bool, Error>,
 ) -> Result<bool, Error> {
-    graphical_file::write(root, |db, _| Ok((delete(db)?, None)))
+    graphical_file::write(root, |db, _| Ok((save(db)?, None)))
+}
+
+/// Fill with zeros what a refused or stopped change left in unused pages, and
+/// take the rows which did it out again. It writes only when there is
+/// something to fill or to take out.
+fn fill_unused_pages(reviews: &Reviews, root: &Path) -> Result<(), Error> {
+    let _only = reviews
+        .photo_editor
+        .filling
+        .lock()
+        .map_err(|_| Error::StoreUnavailable)?;
+    if read_with_store(root, |db, _| unused_pages::wanted(db))? != Some(true) {
+        return Ok(());
+    }
+    for step in [unused_pages::fill, unused_pages::remove_one] {
+        while in_one_save(root, step)? {
+            std::thread::sleep(BETWEEN_SAVES);
+        }
+        std::thread::sleep(BETWEEN_SAVES);
+    }
+    Ok(())
 }
 
 /// Delete what is kept for a removal. Without this, Undo keeps working and the
@@ -503,24 +530,22 @@ fn finish_removal(
             let returned = desk.editor.as_ref().is_some_and(|e| {
                 e.id != request.editor_id && e.input.draft_id() == input.draft_id()
             });
-            if returned
-                || !delete_in_one_save(root, |db| journal::delete_removed(db, input, generation))?
+            if returned || !in_one_save(root, |db| journal::delete_removed(db, input, generation))?
             {
                 return Ok(());
             }
         }
         // An editor can open here, as the lock is free.
-        std::thread::sleep(BETWEEN_DELETIONS);
+        std::thread::sleep(BETWEEN_SAVES);
     }
 }
 
-/// Delete the pictures which earlier versions left and nothing can read again.
-/// Whatever cannot be read or saved now is tried again at a later start.
+/// Delete the pictures which earlier versions left and nothing can read again,
+/// then fill what a stopped change left behind. Whatever cannot be read or
+/// saved now is tried again at a later start.
 pub(crate) fn clear_leftovers(reviews: &Reviews, root: &Path) {
-    let Ok(Some(found)) = read_with_store(root, |db, _| journal::leftovers(db)) else {
-        return;
-    };
-    for leftover in found {
+    let found = read_with_store(root, |db, _| journal::leftovers(db));
+    for leftover in found.ok().flatten().unwrap_or_default() {
         loop {
             let deleted = {
                 let Ok(desk) = reviews.photo_editor.desk.lock() else {
@@ -533,16 +558,17 @@ pub(crate) fn clear_leftovers(reviews: &Reviews, root: &Path) {
                 {
                     false
                 } else {
-                    delete_in_one_save(root, |db| journal::delete_leftover(db, &leftover))
-                        .unwrap_or(false)
+                    in_one_save(root, |db| journal::delete_leftover(db, &leftover)).unwrap_or(false)
                 }
             };
             if !deleted {
                 break;
             }
-            std::thread::sleep(BETWEEN_DELETIONS);
+            std::thread::sleep(BETWEEN_SAVES);
         }
     }
+    // A full disk or a busy store refuses no start: a later one tries again.
+    let _ = fill_unused_pages(reviews, root);
 }
 
 pub(crate) fn handle(
@@ -594,6 +620,27 @@ pub(crate) fn handle(
             finish_removal(reviews, root, &input, generation)?;
             Ok(Value::Null)
         }
+        Action::Change {
+            generation,
+            request_id,
+            change: edit,
+        } => {
+            let editor = desk.exact(root, &input)?;
+            if editor.choosing.is_some() {
+                return Err(Error::RequestConflict);
+            }
+            let result = change(root, editor, generation, request_id, edit);
+            // The filling needs no editor, and holds the store by itself.
+            drop(desk);
+            let refused = &reviews.photo_editor.refused;
+            if result.is_err() {
+                refused.store(true, Ordering::Release);
+            }
+            if refused.load(Ordering::Acquire) && fill_unused_pages(reviews, root).is_ok() {
+                refused.store(false, Ordering::Release);
+            }
+            result
+        }
         action => {
             let editor = desk.exact(root, &input)?;
             if editor.choosing.is_some() {
@@ -632,11 +679,6 @@ pub(crate) fn handle(
                     editor.pending = None;
                     Ok(Value::Null)
                 }
-                Action::Change {
-                    generation,
-                    request_id,
-                    change: edit,
-                } => change(root, editor, generation, request_id, edit),
                 Action::Check {
                     generation,
                     request_id,

@@ -1192,6 +1192,20 @@ fn stopped_photo_change_child() {
         .choose_asset(&current, marked_asset(THIRD_PICTURE, 512))
         .unwrap();
     let signal = root.join(STOPPED_SIGNAL);
+    if stop == "refused" {
+        pause::refuse_the_next_sync(crate::campaign_materials::FILE);
+        assert!(
+            editor
+                .change(&current, Uuid::new_v4(), use_stage(&stage, "fit"))
+                .is_err()
+        );
+        // Nothing of the refused picture stays, already in this run.
+        assert!(!holds_pixels(&root, THIRD_PICTURE));
+        assert_eq!(editor.open(), current);
+        fs::write(signal, b"refused").unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
     if let Some(cut) = Cut::BOTH.into_iter().find(|cut| cut.name() == stop) {
         pause::arm(crate::campaign_materials::FILE, cut, &signal);
     }
@@ -1280,6 +1294,192 @@ fn a_killed_photo_change_leaves_one_choice_with_its_undo() {
                 first = back;
             }
         }
+    });
+}
+
+#[test]
+fn nothing_of_a_chosen_picture_stays_after_a_stop_or_a_refusal_which_saved_none_of_it() {
+    tauri::async_runtime::block_on(async {
+        // "first" is the first photo change of a store which has unused pages already.
+        for (stop, first_change) in [
+            (Cut::Pages.name(), false),
+            ("refused", false),
+            (Cut::Pages.name(), true),
+            ("refused", true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+            let reviews = Reviews::default();
+            let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let input = composition(&draft, "equal");
+            fs::write(
+                root.join(STOPPED_DOCUMENT),
+                serde_json::to_vec(&input).unwrap(),
+            )
+            .unwrap();
+            let editor = Editor {
+                reviews: &reviews,
+                root,
+                document: &input,
+                id: Uuid::new_v4(),
+            };
+            let before = if first_change {
+                leave_unused_pages(root, b"nothing. ", 2 * 1024 * 1024, true);
+                editor.open()
+            } else {
+                // Undo deletes the second picture and leaves its pages unused.
+                let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+                let second = confirm(&editor, &first, SECOND_PICTURE);
+                editor
+                    .change(&second, Uuid::new_v4(), json!({"kind":"undo"}))
+                    .unwrap()
+            };
+            kill_a_photo_change(root, stop);
+            // The next start ends the stopped save and fills what it left.
+            retained_photo::clear_leftovers(&Reviews::default(), root);
+            assert!(
+                !holds_pixels(root, THIRD_PICTURE),
+                "{stop}, first change {first_change}"
+            );
+            let reopened = Editor {
+                reviews: &Reviews::default(),
+                root,
+                document: &input,
+                id: Uuid::new_v4(),
+            };
+            assert_eq!(reopened.open(), before);
+            let clean = fs::read(root.join(crate::campaign_materials::FILE)).unwrap();
+            retained_photo::clear_leftovers(&Reviews::default(), root);
+            assert_eq!(
+                fs::read(root.join(crate::campaign_materials::FILE)).unwrap(),
+                clean,
+                "a start with nothing to fill writes nothing"
+            );
+        }
+    });
+}
+
+/// Pages which no table uses, holding `marker`, as a store keeps them after
+/// rows were deleted. With `zeroed` they hold zeros, as this version leaves them.
+fn leave_unused_pages(root: &Path, marker: &[u8], length: usize, zeroed: bool) {
+    let db = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
+    db.pragma_update(None, "secure_delete", if zeroed { "ON" } else { "OFF" })
+        .unwrap();
+    let content: Vec<u8> = marker.iter().copied().cycle().take(length).collect();
+    db.execute_batch("CREATE TABLE unused_pages(content BLOB)")
+        .unwrap();
+    db.execute("INSERT INTO unused_pages VALUES(?1)", [content])
+        .unwrap();
+    db.execute_batch("DROP TABLE unused_pages").unwrap();
+}
+
+#[test]
+fn many_unused_pages_are_filled_in_several_saves_and_the_filling_leaves_again() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let current = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        leave_unused_pages(root, b"never saved. ", 20 * 1024 * 1024, false);
+        // A filling which was stopped left a row.
+        let bound = store(root, true).unwrap().unwrap();
+        bound
+            .db
+            .execute(
+                "INSERT INTO cv_photo_assets(asset,draft,rgb) VALUES(?1,'blank',zeroblob(9000))",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        drop(bound);
+        assert!(holds_pixels(root, b"never saved. "));
+        let size = fs::metadata(root.join(crate::campaign_materials::FILE))
+            .unwrap()
+            .len();
+        let before = saves(root);
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert!(!holds_pixels(root, b"never saved. "));
+        // Three portions, and one save for each of the rows which then leave.
+        assert!(saves(root) >= before + 6);
+        assert_eq!(kept_pictures(root).len(), 1);
+        assert!(
+            fs::metadata(root.join(crate::campaign_materials::FILE))
+                .unwrap()
+                .len()
+                < size + 64 * 1024,
+            "the filling uses the unused pages"
+        );
+        assert_eq!(editor.open(), current);
+    });
+}
+
+#[test]
+fn a_photo_change_leaves_the_older_pictures_of_an_earlier_version_to_the_clean_up() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let draft = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let input = composition(&draft, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        leave_behind(root, &first, b"an older picture. ");
+        leave_behind(root, &first, b"the oldest picture. ");
+        let second = confirm(&editor, &first, SECOND_PICTURE);
+        let third = confirm(&editor, &second, THIRD_PICTURE);
+        assert!(!holds_pixels(root, FIRST_PICTURE));
+        assert_eq!(kept_pictures(root).len(), 4);
+        assert!(holds_pixels(root, b"an older picture. "));
+        assert!(holds_pixels(root, b"the oldest picture. "));
+        retained_photo::clear_leftovers(&Reviews::default(), root);
+        assert_eq!(kept_pictures(root), identities([&second, &third]));
+    });
+}
+
+#[test]
+fn a_cv_with_contact_details_keeps_only_what_undo_can_show() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let view = cv_with_details(root, false).await;
+        let reviews = Reviews::default();
+        let input = composition(&view, "equal");
+        let editor = Editor {
+            reviews: &reviews,
+            root,
+            document: &input,
+            id: Uuid::new_v4(),
+        };
+        let first = confirm(&editor, &editor.open(), FIRST_PICTURE);
+        let second = confirm(&editor, &first, SECOND_PICTURE);
+        let third = confirm(&editor, &second, THIRD_PICTURE);
+        assert_eq!(kept_pictures(root), identities([&second, &third]));
+        assert!(!holds_pixels(root, FIRST_PICTURE));
+        let review = editor.review(&third).unwrap();
+        assert_eq!(json!(review)["contactDetails"], json!(details_block()));
+        let removed = remove(&editor, &third);
+        finish(&editor, &removed).unwrap();
+        assert!(kept_pictures(root).is_empty());
+        assert!(!holds_pixels(root, SECOND_PICTURE));
+        assert!(!holds_pixels(root, THIRD_PICTURE));
     });
 }
 
@@ -1543,10 +1743,13 @@ fn another_connection_can_save_while_leftover_pictures_are_deleted() {
             });
             let started = Instant::now();
             retained_photo::clear_leftovers(&Reviews::default(), root);
-            // The other connection gets its turn after each picture.
-            assert!(started.elapsed() >= Duration::from_millis(4 * 150));
+            let took = started.elapsed();
+            // End the other thread before anything can fail: the scope waits for it.
             done.store(true, std::sync::atomic::Ordering::Release);
-            assert!(other.join().unwrap() > 1);
+            let saved = other.join().unwrap();
+            // The other connection gets its turn after each picture.
+            assert!(took >= Duration::from_millis(4 * 150));
+            assert!(saved > 1);
         });
         assert_eq!(kept_pictures(root).len(), 1);
         assert_eq!(editor.open(), current);

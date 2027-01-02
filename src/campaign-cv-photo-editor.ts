@@ -76,13 +76,19 @@ function keptRemoval(value: CvPhotoState | null) {
   return value?.outcome === 'ready' && !value.photo && value.canUndo ? value.generation : null;
 }
 const madeEarlier = ' Any preview or file you already made with the earlier photo still contains it.';
-function changeSaid(kind: CvPhotoChange['kind'], earlier: CvPhoto | null, now: CvPhoto | null) {
-  if (kind === 'undo') return 'Previous photo choice restored.';
+/** What one saved change did. Undo is spoken of only while the page offers it. */
+function changeSaid(kind: CvPhotoChange['kind'], earlier: CvPhoto | null,
+  value: Extract<CvPhotoState, { outcome: 'ready' }>) {
+  const now = value.photo;
+  // The same save deleted the picture which Undo left behind.
+  if (kind === 'undo') return 'Previous photo choice restored.' + (earlier && now?.assetId !== earlier.assetId ?
+    ' Kareero deleted the copy it kept of the photo chosen before Undo.' : '');
   if (kind === 'clear') return 'Photo removed from this CV.';
-  if (kind === 'remove') return 'Photo removed from this CV. Undo can bring it back while you compare layouts. ' +
-    'When you leave this page, Kareero deletes the copy kept for this CV.' + madeEarlier;
-  if (earlier && now && earlier.assetId !== now.assetId) return 'Photo confirmed for this CV. ' +
-    'Kareero keeps the earlier photo so you can undo. Your next photo change deletes it.' + madeEarlier;
+  if (kind === 'remove') return 'Photo removed from this CV.' + (value.canUndo ?
+    ' Undo can bring it back while you compare layouts. When you leave this page, Kareero deletes the copy kept for this CV.' :
+    '') + madeEarlier;
+  if (earlier && now && earlier.assetId !== now.assetId) return 'Photo confirmed for this CV.' + (value.canUndo ?
+    ' Kareero keeps the earlier photo so you can undo. Any other photo change deletes it.' : '') + madeEarlier;
   return 'Photo confirmed for this CV.';
 }
 
@@ -457,7 +463,7 @@ export function mountCvPhotoEditor(host: HTMLElement, options: Options): () => v
     unresolved = null;
     publish(value);
     status.textContent = value.outcome === 'missing' ? 'The retained photo is unavailable. Recover the choice before reviewing.' :
-      changeSaid(request.change.kind, earlier, value.photo);
+      changeSaid(request.change.kind, earlier, value);
     render();
     if (request.change.kind === 'remove') removalSaid(value);
     focusAfter(initiator, focused, logicalControl());

@@ -1,6 +1,6 @@
 //! One photo edit journal per exact saved CV. All reads run in the caller's
 //! Materials snapshot. The head, the edit, the optional new RGB and the removal
-//! of the pictures which this edit leaves unused share one commit.
+//! of the picture which this edit replaces share one commit.
 use super::{
     Change, Error, layout_preview,
     recipe::{Decision, Legacy, StoredPhoto},
@@ -227,20 +227,25 @@ pub(super) fn asset(
     Ok(rgb.and_then(|rgb| Asset::restore(info, rgb).ok()))
 }
 
-/// Only the chosen picture and the one Undo returns to can be read again, so
-/// every other picture of this CV leaves the store. A new crop keeps the
-/// identity of its picture.
-fn delete_unused(
+/// Delete what this change replaces: a picture which the edit before could
+/// show and this one cannot. A new crop keeps the identity of its picture.
+/// Older pictures of earlier versions are left for the clean-up, one by one.
+fn delete_replaced(
     db: &Connection,
     draft: &str,
+    before: [Option<StoredPhoto>; 2],
     kept: [Option<StoredPhoto>; 2],
 ) -> Result<(), Error> {
-    let [choice, undo] = kept.map(|photo| photo.map(|p| p.photo.asset_id.to_string()));
-    db.execute(
-        "DELETE FROM cv_photo_assets WHERE draft=?1 AND asset IS NOT ?2 AND asset IS NOT ?3",
-        params![draft, choice, undo],
-    )
-    .map_err(|_| Error::StoreUnavailable)?;
+    for old in before.into_iter().flatten() {
+        let asset = old.photo.asset_id;
+        if kept.iter().flatten().all(|p| p.photo.asset_id != asset) {
+            db.execute(
+                "DELETE FROM cv_photo_assets WHERE draft=?1 AND asset=?2",
+                params![draft, asset.to_string()],
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
+        }
+    }
     Ok(())
 }
 
@@ -377,7 +382,7 @@ impl Snapshot {
         let digest = edit.digest()?;
         let id = input.draft_id().to_string();
         storage_schema::enable_photo_choices(db)?;
-        delete_unused(db, &id, [edit.choice, edit.previous])?;
+        delete_replaced(db, &id, self.readable(), [edit.choice, edit.previous])?;
         if let Some(pixels) = capture {
             let retained = choice.ok_or(Error::ReviewUnavailable)?;
             if *pixels.info() != retained.info()? {
