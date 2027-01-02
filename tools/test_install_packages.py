@@ -1,13 +1,16 @@
 """Check that a package download which hangs or fails is tried once more, and only once."""
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
 
 SCRIPT = Path(__file__).resolve().with_name("install_packages.sh")
+WORKFLOW = SCRIPT.parents[1] / ".github" / "workflows" / "check.yml"
 # Stands in for sudo, timeout and apt-get: it records each command and fails the downloads it was told to.
 STAND_IN = """#!/usr/bin/env bash
 name=${0##*/}
@@ -39,6 +42,9 @@ left=$(grep -c "^$kind$" "$CALLS")
 
 @unittest.skipUnless(sys.platform == "linux", "The script installs Linux packages.")
 class InstallPackages(unittest.TestCase):
+    def command(self):
+        return ["bash", str(SCRIPT), "invented-package"]
+
     def run_script(self, failing="", failures=0, other_list_down="no"):
         with tempfile.TemporaryDirectory() as folder:
             for name in ("sudo", "timeout", "apt-get"):
@@ -49,7 +55,7 @@ class InstallPackages(unittest.TestCase):
             environment = dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"], CALLS=str(calls),
                                FAILING=failing, FAILURES=str(failures),
                                OTHER_LIST_DOWN=other_list_down)
-            result = subprocess.run(["bash", str(SCRIPT), "invented-package"], env=environment,
+            result = subprocess.run(self.command(), env=environment,
                                     capture_output=True, timeout=30)
             return result.returncode, calls.read_text(encoding="utf-8").splitlines()
 
@@ -76,6 +82,17 @@ class InstallPackages(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertEqual(calls.count(failing), 2)
                 self.assertNotIn("install", calls)
+
+
+class InstallPdfReaders(InstallPackages):
+    """The same cases for the step which installs where only one folder is checked out."""
+
+    def command(self):
+        step = re.search(r"(?m)^      - name: Install the PDF readers\n        run: \|\n((?: {10}.*\n)+)",
+                         WORKFLOW.read_text(encoding="utf-8"))
+        self.assertIsNotNone(step)
+        # Like the hosted computer, which stops a step of a Linux job at its first failed command.
+        return ["bash", "-e", "-c", textwrap.dedent(step[1])]
 
 
 if __name__ == "__main__":

@@ -334,18 +334,46 @@ fn no_sidecars(root: &Path, leaf: &str) {
     }
 }
 
+/// A generated document turns the store into format 2, which also keeps the
+/// origin of every document.
+fn import_generated(root: &Path, name: &str) {
+    let bytes = format!("%PDF-1.7\nSynthetic {name}").into_bytes();
+    let document = career_documents::inspect(name, bytes).unwrap();
+    DocumentStore::new(root)
+        .import_generated(
+            &document,
+            &document.metadata().token,
+            &document.metadata().content_digest,
+            &Uuid::new_v4().to_string(),
+            &"a".repeat(64),
+        )
+        .unwrap();
+}
+
+/// The format version in the header of the document store.
+fn documents_version(root: &Path) -> u32 {
+    let bytes = fs::read(root.join(DOCUMENTS)).unwrap();
+    u32::from_be_bytes(bytes[60..64].try_into().unwrap())
+}
+
 #[test]
 fn saved_documents_open_again_after_a_killed_save() {
-    for cut in Cut::BOTH {
+    for (cut, version) in Cut::BOTH.into_iter().flat_map(|cut| [(cut, 1), (cut, 2)]) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let first = import(root, "first.pdf");
+        let mut saved = vec!["first.pdf"];
+        if version == 2 {
+            import_generated(root, "letter.pdf");
+            saved.push("letter.pdf");
+        }
+        assert_eq!(documents_version(root), version, "{cut:?}");
         let store = DocumentStore::new(root);
         stop_a_save(root, DOCUMENTS, cut, None, &|| {
             store.list_documents(None).is_ok()
         });
 
-        assert_eq!(document_names(root), ["first.pdf"], "{cut:?}");
+        assert_eq!(document_names(root), saved, "{cut:?} {version}");
         no_sidecars(root, DOCUMENTS);
         let member = DocumentMember {
             file_version_id: first.file_version_id,
@@ -355,7 +383,8 @@ fn saved_documents_open_again_after_a_killed_save() {
         let read = store.read_verified_members(&[member]).unwrap();
         assert_eq!(read[0].bytes, b"%PDF-1.7\nSynthetic first.pdf");
         import(root, "next.pdf");
-        assert_eq!(document_names(root), ["first.pdf", "next.pdf"], "{cut:?}");
+        saved.push("next.pdf");
+        assert_eq!(document_names(root), saved, "{cut:?} {version}");
     }
 }
 

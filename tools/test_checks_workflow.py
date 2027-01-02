@@ -181,6 +181,28 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertNotRegex(self.jobs[name], r"(?m)^(?:      - |        )if:")
 
+    def test_a_powershell_step_with_several_commands_ends_with_the_code_of_a_failed_one(self):
+        # PowerShell reports only the last command of a step, so every command before it needs this line after it.
+        leave = "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+        several = 0
+        for name, block in self.jobs.items():
+            windows = re.search(r"(?m)^    runs-on: windows-", block)
+            for number, step in enumerate(re.split(r"(?m)^      - ", block)[1:]):
+                shell = re.search(r"(?m)^(?:        )?shell: (\S+)", step)
+                if not (shell[1] in ("pwsh", "powershell") if shell else windows):
+                    continue
+                run = re.search(r"(?m)^(?:        )?run: (?:[|>].*\n((?:(?: {10}.*)?(?:\n|\Z))*)|(.*))", step)
+                if not run:
+                    continue
+                commands = [command.strip() for line in (run[1] or run[2] or "").splitlines()
+                            if not line.strip().startswith("#") for command in line.split(";") if command.strip()]
+                several += len(commands) > 1
+                with self.subTest(job=name, step=number):
+                    self.assertEqual(commands[1::2], [leave] * len(commands[1::2]))
+                    self.assertNotIn(leave, commands[0::2])
+        # The campaign journeys step of Windows has several commands, so the rule was applied to one.
+        self.assertGreater(several, 0)
+
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch' && github.ref || github.run_id", rule)

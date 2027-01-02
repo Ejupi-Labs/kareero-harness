@@ -263,12 +263,11 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
             )
             .unwrap();
         } else {
-            assert_eq!(
-                checked,
-                serde_json::from_slice::<Value>(
-                    &fs::read(record.with_extension("receipt")).unwrap()
-                )
-                .unwrap()
+            let receipt = fs::read(record.with_extension("receipt")).unwrap();
+            assert!(
+                checked == serde_json::from_slice::<Value>(&receipt).unwrap(),
+                "{case}: {}",
+                checked["status"]
             );
         }
         return;
@@ -329,7 +328,7 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     };
     let original_bytes = store_bytes(&root);
     let shown = review(review_id);
-    assert_eq!(shown["canSave"], true, "{case}: {shown}");
+    assert_eq!(shown["canSave"], true, "{case}: {}", shown["status"]);
     assert!(original_bytes == store_bytes(&root));
     let input = json!({"review":selected,"requestId":Uuid::new_v4(),"reviewDigest":shown["file"]["reviewDigest"]});
     let submit = |cmd: &str, input: &Value, response: &Value| {
@@ -420,7 +419,7 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     fs::write(&record, serde_json::to_vec(&input).unwrap()).unwrap();
     let result = submit(SAVE, &input, &shown);
     if unfinished {
-        assert_eq!(result["status"], "saved", "{case}: {result}");
+        assert_eq!(result["status"], "saved", "{case}: {}", result["status"]);
         // The letter, and beside it what the other writer saved.
         let listed = crate::career_documents::DocumentStore::new(&root)
             .list_documents(None)
@@ -441,7 +440,8 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
         );
         let after = store_bytes(&root);
         assert_eq!(review(review_id)["canSave"], false);
-        assert_eq!(submit(SAVE, &input, &shown), result);
+        let again = submit(SAVE, &input, &shown);
+        assert!(again == result, "{case}: {}", again["status"]);
         let mut other = input.clone();
         other["requestId"] = json!(Uuid::new_v4());
         assert_eq!(submit(SAVE, &other, &shown)["status"], "held");
@@ -451,7 +451,8 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
     assert_eq!(
         result["status"],
         if case == "earlier" { "earlier" } else { "held" },
-        "{case}: {result}"
+        "{case}: {}",
+        result["status"]
     );
     assert_eq!(
         invoke(CHECK, json!({"input":input})).unwrap()["status"],
@@ -475,7 +476,7 @@ fn separate_file_commands_require_the_same_live_review_until_the_first_claim_the
             .unwrap();
     }
     let fresh = review(Uuid::new_v4());
-    assert_eq!(fresh["canSave"], true, "fresh {case}: {fresh}");
+    assert_eq!(fresh["canSave"], true, "fresh {case}: {}", fresh["status"]);
     assert_ne!(fresh["presentation"], shown["presentation"]);
     let mut crossed = input.clone();
     crossed["requestId"] = json!(Uuid::new_v4());
