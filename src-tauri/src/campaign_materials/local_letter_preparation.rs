@@ -511,6 +511,99 @@ impl Guard<'_> {
     }
 }
 
+/// Verify several saved letters under one applicant check. Each distinct
+/// direction of these letters is opened once. The callback is lent one entry
+/// for each letter, in order. A letter whose direction or proof does not verify
+/// has none. A change of the applicant or of an opened direction refuses all.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_historicals<T>(
+    config: &Path,
+    root: &Path,
+    letters: &[(&Proof, Inputs<'_>)],
+    action: impl FnOnce(&[Option<(&Guard<'_>, PublicDirection)>]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    with_protected_writing(config, root, WritingAccess::Read, |owner| {
+        let mut guards: Vec<(&DirectionEvidence, Guard<'_>)> = Vec::new();
+        for (proof, _) in letters {
+            if guards.iter().all(|(seen, _)| **seen != proof.direction)
+                && let Ok(guard) = open_direction(owner, Some(&proof.direction))
+            {
+                guards.push((&proof.direction, guard));
+            }
+        }
+        let checked: Vec<_> = letters
+            .iter()
+            .map(|(proof, inputs)| {
+                let (_, guard) = guards.iter().find(|(seen, _)| **seen == proof.direction)?;
+                let direction = guard.verify(proof, *inputs).ok()?;
+                Some((guard, direction))
+            })
+            .collect();
+        let result = action(&checked);
+        if !owner.current() || guards.iter().any(|(_, guard)| guard.recheck().is_err()) {
+            return Err(Unconfirmed);
+        }
+        Ok(result)
+    })
+    .map_err(|_| Error::ReviewUnavailable)?
+}
+
+/// Open the current direction, or the exact one which a letter recorded.
+#[cfg(target_os = "linux")]
+fn open_direction<'a>(
+    owner: &'a HeldWritingOwner<'a>,
+    historical: Option<&DirectionEvidence>,
+) -> Result<Guard<'a>, Unconfirmed> {
+    let query = match historical.and_then(DirectionEvidence::identity) {
+        Some(identity) => WritingStoreRequest::Source {
+            direction: identity.direction,
+            revision: identity.revision,
+        },
+        None => WritingStoreRequest::Open,
+    };
+    let released = writing_store::prepare(owner, query, |_| Ok(()))?.release(owner)?;
+    let observation = released.observation()?;
+    let (mode, direction) = match historical {
+        None => {
+            if observation.outcome != WritingStoreState::Open
+                || observation.snapshot.pending.is_some()
+            {
+                return Err(Unconfirmed);
+            }
+            let direction = match &observation.snapshot.current {
+                Some(revision) => DirectionEvidence::from_revision(revision)?,
+                None => DirectionEvidence::VerifiedEmpty {},
+            };
+            (Mode::Current, direction)
+        }
+        Some(DirectionEvidence::VerifiedEmpty {})
+            if observation.outcome == WritingStoreState::Open =>
+        {
+            // The verified initialized ledger establishes original genesis
+            // even after later revisions. Today's head is never selected.
+            (Mode::Historical, DirectionEvidence::VerifiedEmpty {})
+        }
+        Some(expected) => {
+            let WritingStoreState::Source(original) = &observation.outcome else {
+                return Err(Unconfirmed);
+            };
+            let direction = DirectionEvidence::from_revision(original)?;
+            if &direction != expected {
+                return Err(Unconfirmed);
+            }
+            (Mode::Historical, direction)
+        }
+    };
+    let guard = Guard {
+        owner,
+        released,
+        direction,
+        mode,
+    };
+    guard.recheck().map_err(|_| Unconfirmed)?;
+    Ok(guard)
+}
+
 #[cfg(target_os = "linux")]
 fn with_direction<T>(
     config: &Path,
@@ -519,53 +612,7 @@ fn with_direction<T>(
     action: impl FnOnce(&Guard<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     with_protected_writing(config, root, WritingAccess::Read, |owner| {
-        let query = match historical.and_then(DirectionEvidence::identity) {
-            Some(identity) => WritingStoreRequest::Source {
-                direction: identity.direction,
-                revision: identity.revision,
-            },
-            None => WritingStoreRequest::Open,
-        };
-        let released = writing_store::prepare(owner, query, |_| Ok(()))?.release(owner)?;
-        let observation = released.observation()?;
-        let (mode, direction) = match historical {
-            None => {
-                if observation.outcome != WritingStoreState::Open
-                    || observation.snapshot.pending.is_some()
-                {
-                    return Err(Unconfirmed);
-                }
-                let direction = match &observation.snapshot.current {
-                    Some(revision) => DirectionEvidence::from_revision(revision)?,
-                    None => DirectionEvidence::VerifiedEmpty {},
-                };
-                (Mode::Current, direction)
-            }
-            Some(DirectionEvidence::VerifiedEmpty {})
-                if observation.outcome == WritingStoreState::Open =>
-            {
-                // The verified initialized ledger establishes original genesis
-                // even after later revisions. Today's head is never selected.
-                (Mode::Historical, DirectionEvidence::VerifiedEmpty {})
-            }
-            Some(expected) => {
-                let WritingStoreState::Source(original) = &observation.outcome else {
-                    return Err(Unconfirmed);
-                };
-                let direction = DirectionEvidence::from_revision(original)?;
-                if &direction != expected {
-                    return Err(Unconfirmed);
-                }
-                (Mode::Historical, direction)
-            }
-        };
-        let guard = Guard {
-            owner,
-            released,
-            direction,
-            mode,
-        };
-        guard.recheck().map_err(|_| Unconfirmed)?;
+        let guard = open_direction(owner, historical)?;
         let result = action(&guard);
         guard.recheck().map_err(|_| Unconfirmed)?;
         Ok(result)
@@ -628,6 +675,16 @@ pub(crate) fn with_current<T>(
     _config: &Path,
     _root: &Path,
     _action: impl FnOnce(&Guard<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    Err(Error::ReviewUnavailable)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn with_historicals<T>(
+    _config: &Path,
+    _root: &Path,
+    _letters: &[(&Proof, Inputs<'_>)],
+    _action: impl FnOnce(&[Option<(&Guard<'_>, PublicDirection)>]) -> Result<T, Error>,
 ) -> Result<T, Error> {
     Err(Error::ReviewUnavailable)
 }
