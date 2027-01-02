@@ -10,7 +10,7 @@ FIRST = "already-checked"
 PARTS = {
     "linux": {"linux-native", "linux-tests-needing-their-own-build", "linux-lint", "linux-saved-criteria-count"},
     "windows": {"windows-arm64", "windows-script-tests"},
-    "accounts": {"applicant-account-part", "applicant-account"},
+    "accounts": {"applicant-account-programs", "applicant-account-part", "applicant-account"},
     "interface": {"interface-tests-linux", "every-test-is-run"},
     "others": {"linux-installed-applicant", "script-tests", "retained-cv-files", "retained-cv-tests",
                "ordinary-saved-pages-arm64"},
@@ -31,9 +31,12 @@ def condition(block):
 def selected(expression, event, part, answers=None):
     """Evaluate the few operators these conditions use, for the official repository's own branches.
 
-    An answer is what an earlier job said. A job which gave none left its output empty.
+    An answer is what an earlier job said. A job which gave none left its output empty, and every job whose
+    result is asked for succeeded unless an answer named "<job>.result" says otherwise.
     """
     text = re.sub(r"needs\.([\w-]+)\.outputs\.\w+", lambda found: repr((answers or {}).get(found[1], "")), expression)
+    text = re.sub(r"needs\.([\w-]+)\.result", lambda found: repr((answers or {}).get(found[1] + ".result", "success")),
+                  text)
     text = text.replace("!cancelled()", "True").replace("github.ref ==", "'refs/heads/main' ==")
     for name, value in (("github.event.pull_request.head.repo.full_name", "'Ejupi-Labs/kareero-harness'"),
                         ("github.event_name", repr(event)), ("github.repository", "'Ejupi-Labs/kareero-harness'"),
@@ -87,6 +90,15 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
                 self.assertRegex(block, rf"(?m)^    needs: (?:{FIRST}|\[{FIRST}, [\w-]+\])\n", name)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", self.jobs[FIRST])
         self.assertIn("    permissions:\n      actions: read\n      contents: read\n", self.jobs[FIRST])
+
+    def test_a_failed_build_of_the_account_programs_leaves_the_parts_out_and_fails_the_check(self):
+        everything = self.chosen("pull_request", "")
+        for result in ("failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                left = self.chosen("pull_request", "", {"applicant-account-programs.result": result})
+                self.assertEqual(everything - left, {"applicant-account-part"})
+                # The closing job still runs, and it accepts nothing but success of the parts.
+                self.assertIn("applicant-account", left)
 
     def test_only_manual_starts_replace_each_other(self):
         rule = self.workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:\n", 1)[0]
