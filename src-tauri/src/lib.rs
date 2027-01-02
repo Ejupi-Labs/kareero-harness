@@ -428,6 +428,16 @@ pub fn recover_stopped_application_history(root: &std::path::Path) {
     goal_agent::end_stopped_history_save(root);
 }
 
+/// End a save of the application follow-up, the portal passwords or the browser
+/// inbox which a stopped process left unfinished. Their pages only read until the
+/// person or the browser saves, and offer nothing to save when the read fails. A
+/// process calls this once, when it starts.
+pub fn recover_stopped_page_saves(root: &std::path::Path) {
+    application_followup::end_stopped_save(root);
+    portal_credentials::end_stopped_save(root);
+    listing_inbox::Inbox::new(root).end_stopped_save();
+}
+
 /// What the desktop does once, before the person can use it.
 fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
@@ -439,6 +449,8 @@ fn set_up<R: tauri::Runtime>(app: &mut tauri::App<R>) -> Result<(), Box<dyn std:
     recover_stopped_application_history(&app.path().app_local_data_dir()?);
     // Likewise the saved connections, which the pages read without writing.
     provider_connections::end_stopped_saves(&app.path().app_local_data_dir()?);
+    // And the stores whose pages cannot end a save themselves.
+    recover_stopped_page_saves(&app.path().app_local_data_dir()?);
     // In the background, so that a slow password store does not hold the window.
     let folder = app.path().app_local_data_dir()?;
     std::thread::spawn(move || provider_connections::remove_unused_entries(&folder));

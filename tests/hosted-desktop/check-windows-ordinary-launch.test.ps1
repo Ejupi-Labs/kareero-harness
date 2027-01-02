@@ -39,6 +39,16 @@ assert inputs["operation"]["default"] == old_inputs["operation"]["default"] == "
 assert inputs["fixture_revision"]["default"] == old_inputs["fixture_revision"]["default"]
 assert candidate["on"]["pull_request"] == base["on"]["pull_request"]
 assert candidate["permissions"] == base["permissions"]
+# The historical job is now left out only for a pull request which changes none of its files. Check
+# that one addition exactly, then compare everything else with it taken away.
+choice = candidate["jobs"].pop("historical-windows-files")
+historical = candidate["jobs"]["hosted-desktop"]
+before_choice = base["jobs"]["hosted-desktop"]["if"]
+assert choice["if"] == before_choice
+assert historical.pop("needs") == "historical-windows-files"
+assert historical["if"] == ("!cancelled() && needs.historical-windows-files.outputs.needed != 'false' && "
+                            "(" + " ".join(before_choice.split()) + ")")
+historical["if"] = before_choice
 assert candidate["jobs"].keys() == base["jobs"].keys()
 for name, job in base["jobs"].items():
     if name != archive:

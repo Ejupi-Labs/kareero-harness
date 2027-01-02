@@ -139,7 +139,22 @@ async fn second_process() {
     let signal = root.join("held");
     // The first save of the list is the trace of the change; the next one lists
     // the connection.
+    // The record of changes is replaced once for the request and once for the
+    // names, under this temporary name.
+    let record = format!(
+        "{}.new",
+        marker_path(&root.join(LIST))
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+    );
     match step.as_str() {
+        "trace-unwritten" => pause::arm_stop_after(0, LIST, Stop::JournalSynced, &signal),
+        "trace-written" => pause::arm_stop_after(0, LIST, Stop::PagesWritten, &signal),
+        "names-unwritten" => pause::arm_stop_after(1, &record, Stop::JournalSynced, &signal),
+        "names-written" => pause::arm_stop_after(1, &record, Stop::PagesWritten, &signal),
         "list-unwritten" => pause::arm_stop_after(1, LIST, Stop::JournalSynced, &signal),
         "list-written" => pause::arm_stop_after(1, LIST, Stop::PagesWritten, &signal),
         _ => (),
@@ -215,11 +230,19 @@ async fn an_entry_of_a_stopped_connection_is_removed_at_the_next_start() {
     let _gate = TEST_GATE.lock().await;
     for (service, step, entries) in [
         ("openai", "recorded", 0),
+        ("openai", "trace-unwritten", 0),
+        ("openai", "trace-written", 0),
+        ("openai", "names-unwritten", 0),
+        ("openai", "names-written", 0),
         ("openai", "before-save-1", 0),
         ("openai", "after-save-1", 1),
         ("openai", "list-unwritten", 1),
         ("openai", "list-written", 1),
         ("gmail", "recorded", 0),
+        ("gmail", "trace-unwritten", 0),
+        ("gmail", "trace-written", 0),
+        ("gmail", "names-unwritten", 0),
+        ("gmail", "names-written", 0),
         ("gmail", "before-save-1", 0),
         ("gmail", "after-save-1", 1),
         ("gmail", "before-save-2", 1),
@@ -234,13 +257,14 @@ async fn an_entry_of_a_stopped_connection_is_removed_at_the_next_start() {
         let child = held_connection(root, service, step);
         let vault = FolderVault::in_profile(root);
         assert_eq!(vault.entries(), entries, "{service} {step}");
-        let planned = if step == "recorded" {
-            0
-        } else if service == "gmail" {
-            2
-        } else {
-            1
-        };
+        let planned =
+            if step == "recorded" || step.starts_with("trace") || step.starts_with("names") {
+                0
+            } else if service == "gmail" {
+                2
+            } else {
+                1
+            };
         // While the change still runs, another program starting leaves it alone.
         start(root, &vault);
         assert!(!may_remain(&catalog), "{service} {step}");
@@ -268,6 +292,31 @@ fn stopped_after_saving(service: &str) -> (tempfile::TempDir, PathBuf) {
     };
     drop(held_connection(folder.path(), service, step));
     (folder, catalog)
+}
+
+/// Only the trace can later say that an entry is unused, so a secret is never
+/// saved without it.
+#[tokio::test]
+async fn nothing_is_saved_when_the_trace_cannot_be_written() {
+    let _gate = TEST_GATE.lock().await;
+    for service in ["openai", "gmail"] {
+        let folder = tempfile::tempdir().unwrap();
+        let catalog = folder.path().join(LIST);
+        drop(ProviderStore::open(&catalog).unwrap());
+        rusqlite::Connection::open(&catalog)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_the_trace BEFORE INSERT ON used_generations
+                 WHEN NEW.kind='expected' BEGIN SELECT RAISE(ABORT,'refused'); END",
+            )
+            .unwrap();
+        let vault = || FolderVault::in_profile(folder.path());
+        let result = connect(&catalog, service, vault()).await;
+        assert_eq!(result.outcome, "unavailable", "{service}");
+        assert_eq!(vault().entries(), 0, "{service}");
+        assert_eq!(saved_connections(&catalog), 0, "{service}");
+        assert!(named(&catalog).unwrap().is_empty(), "{service}");
+    }
 }
 
 #[tokio::test]

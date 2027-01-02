@@ -506,10 +506,22 @@ export function createConnectionSettings(options: {
     if (disposed || owner !== epoch) return;
     markerReading = false; stopping = false;
     if (latest.state === 'none') {
+      // A known result is kept until the list has been shown beside it. Without
+      // the list, this button stays and what is certain stays said. A list which
+      // disagrees is said instead of the result.
+      const known = resolvedResult ? notice : recoveredNotice;
+      let disagrees = false;
+      if (known) {
+        const read = await refresh(true, true);
+        if (disposed || owner !== epoch) return;
+        if (!read) { announce(message); return; }
+        disagrees = resolvedNative && !inventoryReviewed;
+      }
       nativePending = null; resolvedNative = false; resolvedResult = null; recoveryId = null; recoveryState = null; recoveredNotice = ''; recoveredResult = null; busy = false; actionUnconfirmed = false; uncertain = false; markerReady = true;
-      await refresh(true); return;
+      if (!known) { await refresh(true); return; }
+      inventoryReviewed = false; if (!disagrees) message = known; render(); announce(message); return;
     }
-    if (latest.state === 'unavailable') { recoveryState = 'unavailable'; uncertain = true; message = 'Could not check the previous connection action. Try checking again.'; render(); announce(message); return; }
+    if (latest.state === 'unavailable') { recoveryState = 'unavailable'; uncertain = true; message = 'Could not check the previous connection action. Try checking again.' + knownWithoutList(); render(); announce(message); return; }
     if (nativePending && nativePending.requestId !== latest.requestId) { uncertain = true; message = 'The previous action could not be matched. Check again.'; render(); announce(message); return; }
     recoveryId = latest.requestId; recoveryState = latest.state; uncertain = true; actionUnconfirmed = true;
     if (latest.state === 'waiting' && nativePending) googleWaiting = true;

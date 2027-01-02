@@ -408,15 +408,20 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       };
 
       observing = {attemptId: attempt.attemptId, refresh: () => { if (current(owner)) void refresh(); }};
+      // A start ends a save which was stopped while Kareero stayed open.
+      let unread = false;
       async function refresh(message = '') {
         try {
           const snapshot = await api.read(attempt);
+          unread = false;
           if (current(owner)) render(snapshot, message);
         } catch {
           if (!current(owner)) return;
           const previous = doc.activeElement;
           const hadFocus = local.contains(previous);
-          status.textContent = 'Follow-up is unavailable. The original delivery evidence is shown above.';
+          status.textContent = 'Follow-up is unavailable. The original delivery evidence is shown above.'
+            + (unread ? ' If it still cannot be read, close Kareero and open it again.' : '');
+          unread = true;
           const retry = button('Try reading follow-up again', () => void refresh());
           local.replaceChildren(actions(retry));
           if (hadFocus) focusAfter(previous, retry);

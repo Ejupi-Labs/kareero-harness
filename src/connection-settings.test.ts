@@ -1279,6 +1279,63 @@ describe('a change which could not be recorded', () => {
     ui.controller.dispose();
   });
 
+  it('does not settle older connections which are still read as older after they were prepared', async () => {
+    let older = true, sent = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      if (name === 'get_provider_catalog_state') return Promise.resolve(older ? 'legacyReconnectionRequired' : 'currentOrAbsent');
+      if (name === 'get_secret_entry') return Promise.resolve(windowEntry);
+      if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      if (name === 'read_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      sent = (args!.input as {requestId:string}).requestId;
+      return Promise.resolve({requestId: sent, outcome:'prepared', connection:null});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), createNativeConnectionActions(invoke)));
+    const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    const message = () => ui.host.querySelector('.feedback p')?.textContent ?? '';
+    await settle();
+    ui.click('legacy-review'); ui.click('legacy-confirm'); await settle();
+    const mismatch = 'Current connection status does not match the action result. Refresh it before continuing.';
+    expect(message()).toBe(mismatch);
+    ui.click('refresh'); await settle();
+    expect(message()).toBe(mismatch);
+    expect(ui.element('native-ack')).toBeNull();
+    older = false; ui.click('refresh'); await settle();
+    expect(message()).toContain('Older connections were disabled.');
+    ui.click('native-ack'); await settle();
+    expect(message()).toContain('You can make another change.');
+    ui.controller.dispose();
+  });
+
+  it.each([['a revocation', 'native-revoke', 'revoked', 'Google access revoked'], ['older connections', 'legacy', 'prepared', 'Older connections were disabled.']])(
+    'does not show the result of %s beside a list which disagrees, once its record is gone', async (_change, action, outcome, sentence) => {
+    let sent = '';
+    const row = saved('gmailSend');
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
+      if (name === 'get_provider_catalog_state') return Promise.resolve(action === 'legacy' ? 'legacyReconnectionRequired' : 'currentOrAbsent');
+      if (name === 'get_secret_entry') return Promise.resolve(windowEntry);
+      if (name === 'acknowledge_provider_connection_action' || name === 'read_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      sent = (args!.input as {requestId:string}).requestId;
+      return Promise.resolve({requestId: sent, outcome, connection:null});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => action === 'legacy' ? [] : [row]), createNativeConnectionActions(invoke)));
+    const settle = async () => { for (let i = 0; i < 4; i++) await tick(); };
+    const message = () => ui.host.querySelector('.feedback p')?.textContent ?? '';
+    await settle();
+    if (action === 'legacy') { ui.click('legacy-review'); ui.click('legacy-confirm'); }
+    else { ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!.click(); ui.click('native-confirm','gmail'); }
+    await settle();
+    const mismatch = 'Current connection status does not match the action result. Refresh it before continuing.';
+    expect(message()).toBe(mismatch);
+    ui.click('native-recover'); await settle();
+    expect(message()).toBe(mismatch);
+    expect(message()).not.toContain(sentence);
+    expect(ui.announce.mock.calls.flat().at(-1)).toBe(mismatch);
+    // Nothing is left to settle, so the page does not stay closed.
+    expect(ui.element('native-recover')).toBeNull();
+    expect(ui.element('refresh')?.getAttribute('aria-disabled')).toBeNull();
+    ui.controller.dispose();
+  });
+
   it('says it of a change which the page did not start', async () => {
     const ui = await connecting({latest: () => settled('not_started')});
     expect(ui.message()).toContain(sentence);
@@ -1318,11 +1375,12 @@ describe('a secret which may remain beside a list which cannot be read', () => {
   const remains = 'An entry may remain in your computer’s password store, under a name containing com.ejupilabs.kareero.connections';
   const causes = 'Kareero could not remove it, or kept it on purpose.';
   /** A page whose list stops being readable while the change runs. */
-  const unreadable = async (latest?: () => unknown) => {
+  const unreadable = async (latest?: () => unknown, recordBroken = () => false) => {
     let broken = !!latest; let sent = '';
     const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name, args) => {
       const input = args!.input as {requestId:string|null};
-      if (name === 'read_provider_connection_action') return Promise.resolve(latest?.() ?? {requestId:null,state:'none',result:null});
+      if (name === 'read_provider_connection_action') return recordBroken() ? Promise.reject(new Error('unavailable'))
+        : Promise.resolve(latest?.() ?? {requestId:null,state:'none',result:null});
       if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
       sent = input.requestId!; broken = true;
       return pending.promise;
@@ -1377,6 +1435,36 @@ describe('a secret which may remain beside a list which cannot be read', () => {
     expect(ui.message()).toContain(sentence);
     ui.click('refresh'); await ui.settle();
     expect(ui.message()).toContain('Connection status is unavailable.'); expect(ui.message()).toContain(sentence);
+    ui.controller.dispose();
+  });
+
+  it('keeps saying that a change was not made after Check previous action, until the list is read', async () => {
+    const ui = await unreadable();
+    await ui.answer('not_started');
+    const sentence = 'Kareero could not use its own record of connection changes, so it did not make this change.';
+    ui.click('native-recover'); await ui.settle();
+    expect(ui.message()).toContain('Connection status is unavailable.'); expect(ui.message()).toContain(sentence);
+    expect(ui.announce.mock.calls.flat().at(-1)).toBe(ui.message());
+    ui.readable(); ui.click('native-recover'); await ui.settle();
+    expect(ui.message()).toContain(sentence); expect(ui.announce.mock.calls.flat().at(-1)).toBe(ui.message());
+    expect(ui.element('native-recover')).toBeNull(); expect(ui.element('native-ack')).toBeNull();
+    expect(ui.element('native-edit','api-key')?.getAttribute('aria-disabled')).toBeNull();
+    // Once shown beside the list, it is not said again.
+    ui.click('refresh'); await ui.settle();
+    expect(ui.message()).toBe('Connection status updated.');
+    ui.controller.dispose();
+  });
+
+  it('keeps saying that a change was not made while the record of changes cannot be read either', async () => {
+    let recordBroken = false;
+    const ui = await unreadable(undefined, () => recordBroken);
+    await ui.answer('not_started');
+    const sentence = 'Kareero could not use its own record of connection changes, so it did not make this change.';
+    recordBroken = true; ui.click('native-recover'); await ui.settle();
+    expect(ui.message()).toContain('Could not check the previous connection action.');
+    expect(ui.message()).toContain(sentence);
+    expect(ui.announce.mock.calls.flat().at(-1)).toBe(ui.message());
+    expect(ui.element('native-recover')).not.toBeNull();
     ui.controller.dispose();
   });
 

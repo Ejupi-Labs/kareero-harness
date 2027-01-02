@@ -109,18 +109,19 @@ fn unix_identity(path: &Path) -> Result<(u64, u64), InboxError> {
     Ok((m.dev(), m.ino()))
 }
 
-pub(crate) fn open(path: &Path, mode: OpenFlags, existing: bool) -> Result<Connection, InboxError> {
+/// Open a saved inbox. A file which is not one is refused before any SQL.
+pub(crate) fn open(path: &Path, mode: OpenFlags) -> Result<Connection, InboxError> {
     check_sidecars(path)?;
     let length = fs::symlink_metadata(path)
         .map_err(|_| InboxError::Unavailable)?
         .len();
-    if (existing && length < 100) || (!existing && length != 0) {
+    if length < 100 {
         return Err(InboxError::Unavailable);
     }
     #[cfg(unix)]
     let identity = unix_identity(path)?;
     #[cfg(not(unix))]
-    if existing {
+    {
         use std::io::Read;
         let mut header = [0; 100];
         ordinary_file(path)?
@@ -131,32 +132,18 @@ pub(crate) fn open(path: &Path, mode: OpenFlags, existing: bool) -> Result<Conne
     let db = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     #[cfg(unix)]
     {
-        if existing {
-            let mut header = [0; 100];
-            // Read the file handle SQLite already owns, before a PRAGMA can create WAL sidecars.
-            let result = crate::sqlite_header::read_header(&db, c"main", &mut header)
-                .map_err(|_| InboxError::Unavailable)?;
-            if result != crate::sqlite_header::HeaderRead::Present {
-                return Err(InboxError::Unavailable);
-            }
-            inbox_header(&header)?;
+        let mut header = [0; 100];
+        // Read the file handle SQLite already owns, before a PRAGMA can create WAL sidecars.
+        let result = crate::sqlite_header::read_header(&db, c"main", &mut header)
+            .map_err(|_| InboxError::Unavailable)?;
+        if result != crate::sqlite_header::HeaderRead::Present {
+            return Err(InboxError::Unavailable);
         }
+        inbox_header(&header)?;
         if unix_identity(path)? != identity {
             return Err(InboxError::Unavailable);
         }
         check_sidecars(path)?;
     }
     Ok(db)
-}
-
-pub(crate) fn create_exclusive(path: &Path) -> Result<(), InboxError> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path).map_err(|_| InboxError::Unavailable)?;
-    Ok(())
 }
