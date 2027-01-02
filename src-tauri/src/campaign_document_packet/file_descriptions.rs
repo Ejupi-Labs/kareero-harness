@@ -255,7 +255,7 @@ fn not_added(block: Option<&DocumentDetails>) -> Vec<NotAdded> {
 
 /// The first which holds. The reasons about the job come before those about what
 /// a packet cannot take yet.
-fn reason(
+pub(crate) fn reason(
     prepared: &Prepared,
     role: &Role,
     scope: Scope,

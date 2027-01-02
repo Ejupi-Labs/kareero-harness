@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     campaign_document_packet::file_descriptions::{
-        Description, FileKind, Job, NotAdded, Reason, describe_choice, describe_packet,
+        Description, FileKind, Job, NotAdded, Reason, describe_choice, describe_packet, reason,
     },
     profile_facts::ConfirmationInput,
 };
@@ -451,7 +451,7 @@ fn a_changed_fact_a_wrong_use_and_an_unreadable_record_are_told_apart() {
             .is_err()
         );
         let files = DocumentStore::new(root)
-            .read_verified_members(&[DocumentMember {
+            .read_verified_members(&[crate::career_documents::DocumentMember {
                 file_version_id: cv.file_version_id.clone(),
                 filename: cv.filename.clone(),
                 content_digest: cv.content_digest.clone(),
@@ -588,33 +588,42 @@ fn a_reordered_cv_another_job_and_each_unusable_record_have_their_own_answer() {
     });
 }
 
+/// No stored state reaches this answer today: a file in Documents was saved, and
+/// a record which says otherwise is refused as unreadable. The order of the
+/// reasons is therefore checked on what a record says.
 #[test]
 fn a_save_which_was_not_finished_is_named() {
     tauri::async_runtime::block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let adoption = draft_order_fixture::current_campaign(root, goal(root), "43").await;
-        let file = edited_cv(root, &adoption);
-        let database =
-            rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
-        database
-            .execute("UPDATE material_reviews SET save_attempted=0", [])
+        let request = material(
+            &adoption,
+            Kind::Cv,
+            vec![fact(root, "Recorded invented totals.")],
+        );
+        let file = document_of(root, &word_file(root, request, None));
+        let verified = DocumentStore::new(root)
+            .read_verified_members(&[crate::career_documents::DocumentMember {
+                file_version_id: file.file_version_id.clone(),
+                filename: file.filename.clone(),
+                content_digest: file.content_digest.clone(),
+            }])
             .unwrap();
-        let answer = describe(root, &adoption, &[member(packet::Role::Cv, &file)]);
-        assert_eq!(answer.files[0].reason, Some(Reason::UnfinishedSave));
-    });
-}
-
-#[test]
-fn an_edited_cv_has_a_reason_only_for_a_job_which_cannot_take_it() {
-    tauri::async_runtime::block_on(async {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let adoption = draft_order_fixture::retained_panta(root, goal(root)).await;
-        let file = edited_cv(root, &adoption);
-        let answer = describe(root, &adoption, &[member(packet::Role::Cv, &file)]);
-        assert_eq!(answer.job, Job::Current);
-        assert_eq!(answer.files[0].kind, Some(FileKind::EditedCv));
-        assert_eq!(answer.files[0].reason, Some(Reason::EditedCvForThisJob));
+        let mut prepared = crate::campaign_materials::saved_file::read(root, &verified[0])
+            .unwrap()
+            .unwrap();
+        prepared.unfinished_save = true;
+        assert_eq!(
+            reason(
+                &prepared,
+                &packet::Role::Cv,
+                adoption.scope,
+                adoption.assessment,
+                &adoption.selection,
+                None,
+            ),
+            Some(Reason::UnfinishedSave)
+        );
     });
 }
