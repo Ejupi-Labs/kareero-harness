@@ -26,6 +26,7 @@ In one hosted run of each, the one job took 54 minutes. The four jobs took 22, 1
 | Criterion | Verification |
 | --- | --- |
 | The two native jobs run the same command and their choices of tests are each other's complement. No step of the one Windows job is lost or runs twice. | `python3 -B -m unittest discover -s tools -p 'test_checks_workflow.py'` |
+| A Windows check which fails turns the run red, and none is switched off inside its job: no step of the Windows jobs has a condition, and nothing in the Checks workflow may continue after an error. | The same tests. |
 | No test is lost. | The passed, failed and ignored counts of every test program in a hosted run of the `windows` part, added over the jobs, equal those of the one job before. |
 | The Windows checks are waited for about 25 minutes or less, and a run does not cost more than about a tenth more minutes. | The durations of the jobs in hosted runs before and after. |
 

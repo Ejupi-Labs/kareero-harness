@@ -4,10 +4,10 @@ This procedure applies after implementation approval. Review the [call and clock
 
 ## Automatic verification
 
-The existing [Checks workflow](../../.github/workflows/check.yml#L49) schedules an ordinary hosted `windows-11-arm` job. Keep its default workload and exact locked workspace command.
+The existing [Checks workflow](../../.github/workflows/check.yml) schedules the ordinary hosted `windows-11-arm` job `windows-arm64`, which records this timing. Keep its default workload and exact locked workspace command. The command leaves out only the campaign materials tests, which [run in the job beside it](../divide-the-windows-checks/spec.md), and the job builds without debug information.
 
 ```powershell
-cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked -- --skip 'campaign_materials::'
 ```
 
 A focused launcher test or a model can aid diagnosis. The completed native witness comes from the existing automatic job with the normal output capture and scheduling conditions. Bind the checked-out combined source and job attempt to the actual runner image/version and native ARM64 PowerShell child. Preserve each control's own bounded readback even if another assertion fails. Reconcile a fixed four-case inventory from the reviewed source against this exact job and attempt even if its capture is empty. Retain the baseline reply parsing and identity cases.

@@ -44,4 +44,6 @@ A job which is run again by itself takes the program which its run built. Runnin
 
 The programs are kept for one day. A part which is started again after that day fails at the download, however often it is tried: the whole run is then started again.
 
+Any package list configured on the hosted computer which cannot be read in both tries fails the job, also a list from which nothing is installed, such as the Microsoft one of the hosted image.
+
 The time limit and the second try cover the Checks workflow only. The jobs of the Ubuntu desktop workflow which run for every pull request still install packages without them, so a hanging package mirror can hold a pull request up there.
