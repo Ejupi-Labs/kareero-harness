@@ -33,8 +33,32 @@ permissions:
   contents: read
 
 jobs:
+  already-checked:
+    name: Ask whether this tree already passed
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      already_checked: ${{ steps.ask.outputs.already_checked }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Ask whether a pull request run proved this tree
+        id: ask
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/tree_already_checked.py >> "$GITHUB_OUTPUT"
+
   linux-native:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -86,7 +110,10 @@ jobs:
           python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
 
   linux-tests-needing-their-own-build:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
@@ -127,7 +154,10 @@ jobs:
           grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/tls.log"
 
   linux-lint:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -147,7 +177,10 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/crates/pdf-document/Cargo.toml --locked --all-targets -- -D warnings
 
   linux-saved-criteria-count:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'linux')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
@@ -219,7 +252,10 @@ jobs:
 
   applicant-account-part:
     name: Applicant account part (${{ matrix.part }})
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     strategy:
@@ -333,8 +369,10 @@ jobs:
 
   applicant-account:
     name: Reopen saved assessments as a fresh Linux applicant
-    needs: applicant-account-part
-    if: always() && (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
+    needs: [already-checked, applicant-account-part]
+    if: >-
+      always() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'accounts')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -344,11 +382,13 @@ jobs:
         run: test "$PARTS_RESULT" = success
 
   linux-installed-applicant:
+    needs: already-checked
     if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
       github.repository == 'Ejupi-Labs/kareero-harness' &&
       (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others') &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-26.04
     timeout-minutes: 65
     env:
@@ -399,7 +439,10 @@ jobs:
           bash tests/desktop-distribution/run_installed_applicant.sh "$1" "$output/package.json" "$EXPECTED_REVISION" "$tree"
 
   windows-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
     runs-on: windows-11-arm
     env:
       RUSTUP_TOOLCHAIN: 1.96.0
@@ -432,7 +475,10 @@ jobs:
 
   every-test-is-run:
     name: Every test file is run or listed
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -442,7 +488,10 @@ jobs:
       - run: python3 -B tests/check_every_test_is_run.py
 
   interface-tests-linux:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'interface')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -457,7 +506,10 @@ jobs:
       - run: npm test
 
   script-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -480,7 +532,10 @@ jobs:
 
   retained-cv-files:
     name: Choose the retained CV tests
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
@@ -500,9 +555,10 @@ jobs:
             --job .github/workflows/check.yml:retained-cv-tests tests/retained-cv >> "$GITHUB_OUTPUT"
 
   retained-cv-tests:
-    needs: retained-cv-files
+    needs: [already-checked, retained-cv-files]
     if: >-
-      !cancelled() && needs.retained-cv-files.outputs.needed != 'false' &&
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      needs.retained-cv-files.outputs.needed != 'false' &&
       (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -520,7 +576,10 @@ jobs:
       - run: python3 -B tests/retained-cv/run_in_processes.py -s tests/retained-cv -p 'test_*.py' -v
 
   windows-script-tests:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'windows')
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
@@ -535,7 +594,10 @@ jobs:
         shell: pwsh
 
   ordinary-saved-pages-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others'
+    needs: already-checked
+    if: >-
+      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.part == '' || inputs.part == 'everything' || inputs.part == 'others')
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 50
     env:
