@@ -49,6 +49,8 @@ A turn does this in order:
 3. When there was no such step, or it failed, run one due search. A plan which is held, damaged or behind a damaged earlier run is passed over and the next due plan is claimed.
 4. Do one mail turn. The mail turn returns no error to the worker.
 
+A claim of a search which fails as a whole while every store is sound holds the plan which it had chosen, so that the next due plan is claimed in the same turn.
+
 No error of one record ends the worker. A row which is not JSON is passed over by every query of the worker and by **Run settings**. A search which has been claimed is made in the same turn, before anything else can end the turn; what was passed over on the way to it is held afterwards.
 
 ### A record or a store
@@ -60,6 +62,8 @@ After any error, of one record or of a whole query, a record is at fault only wh
 - a write to the saved searches, which changes nothing they hold, is committed.
 
 Otherwise nothing is held. Searches which do not read whole count as unreadable searches. Searches which read and cannot be saved, by a full disk, a folder which cannot be written or another program which keeps the file, are noted as searches which cannot be saved. Each such turn is counted like an unreadable one. The first check of a turn opens the stores only, so that a turn without an error reads no more than it needs.
+
+The test write changes one page, and a real save changes more. A disk with only a few pages left can take the one and refuse the other. The failure is then held on the record which met it, and it is tried again after its delay. Nothing is lost or sent.
 
 A posting whose model question is too long for a check is held for that one job as an assessment which is unavailable, and the turn goes on. The answer of a search which was claimed and cannot be saved is saved again up to three times within a few seconds, each time after reading the claim again. It is never searched again.
 
@@ -81,6 +85,8 @@ During a long wait the gate is checked at every ordinary interval, so a **Start*
 
 `campaign-worker-report.json` in the data folder holds the start of the worker, why it ended, a shared store which it cannot read, mail which waits and the holds. It is written by a temporary file and a rename, only when something changes. It contains no query, address, name or stored text. Earlier versions of Kareero ignore it, and this one leaves every other file in the format they read. A file which is missing, damaged, larger than 64 KiB or of another version reads as empty. It is not read by any check which permits a search or a send.
 
+On Linux and macOS each terminal worker also keeps a shared lock on `campaign-worker.lock` in the data folder for as long as it runs, and notes in the report that it does. The system releases the lock when the process ends, however it ends. The lock permits and refuses nothing.
+
 ### What Run settings shows
 
 **Run settings** reads the report through the campaign controls. Under **Worker on this device** it shows:
@@ -90,12 +96,12 @@ During a long wait the gate is checked at every ordinary interval, so a **Start*
 - a shared store which the worker cannot read, or searches which it cannot save: it searches and sends nothing while this lasts, and what to check;
 - mail which waits, and for an unreadable application history that no approval sends and what to do. Where Kareero sees that no worker runs, these two are told as what happened before it ended. Where it cannot see that, no sentence says that a worker is still trying;
 - the number of saved search plans and of saved records of searches which cannot be read, and that nothing is searched or sent from them;
-- why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason. A reason which this version does not know is said to be unknown to it.
+- why the worker stopped and when. After an unreadable store it says that this worker sent nothing after that, to close and open Kareero and to start the worker again. On Windows, a worker which is not running and saved no reason is said to have ended without a recorded reason. On Linux and macOS the same is said, and what it met is told as past, when the report notes the lock, holds no reason and no worker holds the lock. When the report does not note it, or the lock cannot be asked about, nothing is claimed about whether a worker still runs. A reason which this version does not know is said to be unknown to it.
 
 A new start of the worker removes the earlier reason. The Gmail approvals page adds the reason for a stopped worker to the background state of a campaign.
 
 ### Verification
 
-Two goals share one process. The first holds, one case at a time, a plan which is not JSON, a plan with an unknown field, a damaged search result, a changed search result, a damaged earlier run and a saved record which is not JSON. The second goal gets its page read, assessment and search and its mail turn, through the terminal worker and through a Windows gate which is stopped, busy or unreadable. A held record is not tried before its delay, also after a restart, and a success or a change of the run settings releases it. With a damaged goals file or facts file no record is held and the store is named. Seven unreadable turns do not end the worker, the eighth does, with its reason. A damaged part of the saved requests or of the saved runs holds no record and stops the searches. Searches which cannot be saved hold no record, are named, and work again at once when saving does. A busy device lock is not counted. A page read which fails holds its found jobs with a growing delay, also after a restart. A store which stops reading during a step holds nothing. A claimed search is made when a store fails right after the claim. An answer is saved beside a damaged earlier run. A search whose answer cannot be saved at once is saved at a later try and claimed once. The renderer shows each hold, the waiting mail and each reason for the end.
+Two goals share one process. The first holds, one case at a time, a plan which is not JSON, a plan with an unknown field, a damaged search result, a changed search result, a damaged earlier run and a saved record which is not JSON. The second goal gets its page read, assessment and search and its mail turn, through the terminal worker and through a Windows gate which is stopped, busy or unreadable. A held record is not tried before its delay, also after a restart, and a success or a change of the run settings releases it. With a damaged goals file or facts file no record is held and the store is named. Seven unreadable turns do not end the worker, the eighth does, with its reason. A damaged part of the saved requests or of the saved runs holds no record and stops the searches. Searches which cannot be saved hold no record, are named, and work again at once when saving does. A busy device lock is not counted. A page read which fails holds its found jobs with a growing delay, also after a restart. A store which stops reading during a step holds nothing. A claimed search is made when a store fails right after the claim. A claim which fails as a whole holds its plan and the later one is searched; beside searches which cannot be saved it holds nothing. An answer which cannot be saved beside such searches counts the turn, and a turn which ends well starts the count again. A worker which ended with no saved reason is told apart from one which still runs. An answer is saved beside a damaged earlier run. A search whose answer cannot be saved at once is saved at a later try and claimed once. The renderer shows each hold, the waiting mail and each reason for the end.
 
 This contract does not change what happens to a search, a page read or a message which is under way when the terminal worker is asked to stop, and it does not restart a worker which ended.
