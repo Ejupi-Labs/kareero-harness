@@ -1,5 +1,6 @@
 //! Continue one admitted occurrence. All external work uses an existing child claim.
 use super::retained_browser::Reference;
+use super::worker_report::{Passing, Subject};
 use super::*;
 use crate::vacancy_assessment::matching::{AssessmentBinding, Status as DecisionStatus};
 use provider_connections::{ats_posting, greenhouse};
@@ -397,7 +398,8 @@ fn complete_assessment(
 ) -> Result<()> {
     let reason = match result {
         Ok(_) => return Ok(()),
-        Err(Error::ReviewUnavailable) => "evaluation_unavailable",
+        // The request is built here, so only a posting too long to be asked about is invalid.
+        Err(Error::ReviewUnavailable | Error::InvalidRequest) => "evaluation_unavailable",
         Err(Error::ConnectionUnavailable) => "connection_unavailable",
         Err(error) => return Err(error),
     };
@@ -745,19 +747,25 @@ const GRANT_PAGE: usize = 16;
 struct QueuedGrant {
     last_admission: i64,
     row_id: i64,
-    goal: Uuid,
-    scope: Occurrence,
+    // What of the saved grant can be read. Nothing when it names no search.
+    grant: Option<(Uuid, Occurrence)>,
 }
 
 fn grant_page(db: &Connection, at: i64, cursor: (i64, i64)) -> Result<Vec<QueuedGrant>> {
     // Drop the read statement before reserving any step on another connection.
+    // A row which is not JSON is passed over and fails no other row.
     let mut stmt = db
         .prepare(
             "WITH grants AS (
-             SELECT COALESCE(json_extract(r.receipt,'$.lastWorkerAdmission'),0) AS last_admission,
-                    r.rowid AS row_id, json_extract(r.receipt,'$.goalId') AS goal,
+             SELECT CASE WHEN typeof(json_extract(r.receipt,'$.lastWorkerAdmission'))='integer'
+                      THEN json_extract(r.receipt,'$.lastWorkerAdmission') ELSE 0 END AS last_admission,
+                    r.position AS row_id, json_extract(r.receipt,'$.goalId') AS goal,
                     json_extract(r.receipt,'$.scope') AS scope
-             FROM requests r JOIN campaigns c ON c.id=json_extract(r.receipt,'$.scope.campaignId')
+             FROM (SELECT rowid AS position,
+                     CASE WHEN json_valid(receipt) THEN receipt END AS receipt FROM requests) r
+             JOIN (SELECT id,revision,
+                     CASE WHEN json_valid(plan) THEN plan END AS plan FROM campaigns) c
+               ON c.id=json_extract(r.receipt,'$.scope.campaignId')
              WHERE json_extract(r.receipt,'$.kind')=?1
                AND c.revision=json_extract(r.receipt,'$.scope.expectedRevision')
                AND json_extract(c.plan,'$.expiresAt')>?2)
@@ -770,26 +778,18 @@ fn grant_page(db: &Connection, at: i64, cursor: (i64, i64)) -> Result<Vec<Queued
         .query_map(
             params![KIND, at, cursor.0, cursor.1, GRANT_PAGE as i64],
             |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
+                let text = |column| Ok::<_, rusqlite::Error>(r.get_ref(column)?.as_str().ok());
+                Ok(QueuedGrant {
+                    last_admission: r.get(0)?,
+                    row_id: r.get(1)?,
+                    grant: text(2)?
+                        .and_then(|goal| Uuid::parse_str(goal).ok())
+                        .zip(text(3)?.and_then(|scope| stored(scope).ok())),
+                })
             },
         )
         .map_err(database_error)?;
-    records
-        .map(|r| {
-            let (last_admission, row_id, goal, scope) = r.map_err(database_error)?;
-            Ok(QueuedGrant {
-                last_admission,
-                row_id,
-                goal: Uuid::parse_str(&goal).map_err(|_| Error::StoreUnavailable)?,
-                scope: stored(&scope)?,
-            })
-        })
-        .collect()
+    records.map(|r| r.map_err(database_error)).collect()
 }
 
 // The UI needs explicit scope errors. A worker can move on from an obsolete scope,
@@ -810,8 +810,36 @@ fn current_work<T>(root: &Path, goal: Uuid, result: Result<T>) -> Result<Option<
     }
 }
 
-/// A managed worker calls this synchronously under its launcher's admission lock.
+/// Save the person's approval of a reviewed result without taking its first step.
+#[cfg(test)]
+pub(super) fn approve(root: &Path, goal: Uuid, scope: Occurrence, digest: &str) -> Result<()> {
+    let origin = Origin::Foreground;
+    snapshot(root, goal, scope, 10, Some(digest), false, origin).map(drop)
+}
+
+/// The next step for found jobs, as the tests of one search ask for it. An error is theirs to see.
+#[cfg(test)]
 pub(super) fn background_step(root: &Path, at: i64) -> Result<Option<Snapshot>> {
+    next_step(root, at, None).map(|step| step.map(|(step, _)| step))
+}
+
+/// The worker's next step for found jobs, and what to hold if it fails. Saved jobs
+/// which are held or cannot be read are passed over, and the next ones are tried.
+/// A managed worker calls this synchronously under its launcher's admission lock.
+pub(super) fn background_step_passing(
+    root: &Path,
+    at: i64,
+    passing: &mut Passing<'_>,
+) -> Result<Option<(Snapshot, Subject)>> {
+    Ok(next_step(root, at, Some(passing))?
+        .and_then(|(step, subject)| subject.map(|subject| (step, subject))))
+}
+
+fn next_step(
+    root: &Path,
+    at: i64,
+    mut passing: Option<&mut Passing<'_>>,
+) -> Result<Option<(Snapshot, Option<Subject>)>> {
     let Some(mut db) = open(root, false)? else {
         return Ok(None);
     };
@@ -821,39 +849,83 @@ pub(super) fn background_step(root: &Path, at: i64) -> Result<Option<Snapshot>> 
         let last_page = grants.len() < GRANT_PAGE;
         for g in grants {
             cursor = (g.last_admission, g.row_id);
-            let Some(state) = current_work(
-                root,
-                g.goal,
-                snapshot(root, g.goal, g.scope, at, None, false, Origin::Background),
-            )?
-            else {
-                continue;
+            let Some((goal, scope)) = g.grant else {
+                match passing {
+                    Some(_) => continue,
+                    None => return Err(Error::StoreUnavailable),
+                }
             };
-            if state.work.is_none() {
+            let subject = passing.as_ref().map(|_| {
+                let campaign = scope.campaign_id.to_string();
+                Subject {
+                    control_revision: worker::settings(&db, &campaign, scope.expected_revision)
+                        .map_or(0, |settings| settings.control_revision),
+                    campaign,
+                    revision: scope.expected_revision,
+                    operation: Some(scope.operation_id.to_string()),
+                }
+            });
+            if let (Some(passing), Some(subject)) = (&passing, &subject)
+                && passing.held(subject)
+            {
                 continue;
             }
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(database_error)?;
-            if current_work(root, g.goal, state.permit.check(&tx, at))?.is_none() {
-                continue;
+            match admit_grant(root, &mut db, goal, scope, at) {
+                Ok(Some(state)) => return Ok(Some((state, subject))),
+                // Nothing of this one waits any more, which ends an earlier hold.
+                Ok(None) => {
+                    if let (Some(passing), Some(subject)) = (&mut passing, subject) {
+                        passing.succeeded.push(subject);
+                    }
+                }
+                Err(error) => match (&mut passing, subject) {
+                    (Some(passing), Some(subject)) => passing.failed.push(subject),
+                    _ => return Err(error),
+                },
             }
-            let changed = tx
-                .execute(
-                    "UPDATE requests SET receipt=json_set(receipt,'$.lastWorkerAdmission',?2) WHERE id=?1",
-                    params![state.permit.id()?.to_string(), at],
-                )
-                .map_err(database_error)?;
-            if changed != 1 {
-                return Err(Error::StoreUnavailable);
-            }
-            tx.commit().map_err(database_error)?;
-            return Ok(Some(state));
         }
         if last_page {
             return Ok(None);
         }
     }
+}
+
+/// Reserve the next step of one grant, if it has one.
+fn admit_grant(
+    root: &Path,
+    db: &mut Connection,
+    goal: Uuid,
+    scope: Occurrence,
+    at: i64,
+) -> Result<Option<Snapshot>> {
+    let Some(state) = current_work(
+        root,
+        goal,
+        snapshot(root, goal, scope, at, None, false, Origin::Background),
+    )?
+    else {
+        return Ok(None);
+    };
+    if state.work.is_none() {
+        return Ok(None);
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    if current_work(root, goal, state.permit.check(&tx, at))?.is_none() {
+        return Ok(None);
+    }
+    let changed = tx
+        .execute(
+            "UPDATE requests SET receipt=json_set(receipt,'$.lastWorkerAdmission',?2) WHERE id=?1",
+            params![state.permit.id()?.to_string(), at],
+        )
+        .map_err(database_error)?;
+    if changed != 1 {
+        return Err(Error::StoreUnavailable);
+    }
+    tx.commit().map_err(database_error)?;
+    Ok(Some(state))
 }
 
 pub(super) async fn run_background<F>(

@@ -8,6 +8,20 @@ export type RunSettings = Control & {
   pausedAfterLostReplies?: boolean;
   /** How to run the worker on a system whose release does not start it. */
   workerCommand?: string;
+  /** What of this campaign the worker holds after a failure. */
+  holds?: WorkerHold[];
+  /** What the worker on this device last wrote down about itself. */
+  report?: WorkerReport;
+};
+export type WorkerHold = {
+  foundJobs: boolean; failures: number; at: number; until: number;
+  /** A search which may have reached the provider, whose answer was not confirmed saved. */
+  answerUnsaved?: boolean;
+};
+export type WorkerNotice = { reason: string; at: number };
+export type WorkerReport = {
+  startedAt?: number; ended?: WorkerNotice; store?: WorkerNotice; mail?: WorkerNotice;
+  unreadablePlans: number; unreadableRecords: number;
 };
 /** Why the plan is paused, and what Resume campaign can still do for it. */
 export function lostRepliesPauseText(plan: { expiresAt: number; maxRuns?: number }, used?: number) {
@@ -59,6 +73,120 @@ export function workerRecoveryMessage(device: WorkerState, campaign?: RunSetting
       return 'The worker stopped while checking for background work. Check the latest campaign activity before restarting the worker in Run settings.';
   }
 }
+const clockTime = (at: number) => new Date(at * 1000).toLocaleString();
+const unreadableStores: Record<string, string> = {
+  searches: 'saved searches', goals: 'saved goals', profile_facts: 'saved profile facts',
+  device_files: 'files for the worker on this device',
+};
+/** One held search or check of found jobs. A time which has passed is never given as the next try. */
+export function workerHoldMessage(hold: WorkerHold) {
+  if (hold.answerUnsaved) {
+    return `A search of this campaign may have reached your provider, but at ${clockTime(hold.at)} Kareero could not confirm that its answer was saved. `
+      + 'It counts as a run and is not made again. Your other campaigns continue.';
+  }
+  return (hold.foundJobs ? 'The check of jobs found by this campaign' : 'The search of this campaign')
+    + ` could not be done at ${clockTime(hold.at)}.`
+    + (hold.failures > 1 ? ` This happened ${hold.failures} times in a row.` : '')
+    + (hold.until * 1000 > Date.now() ? ` A running worker tries again after ${clockTime(hold.until)}.`
+      : ' A running worker tries again at its next turn.')
+    + ' Your other campaigns continue. Pause and resume this campaign to have it tried sooner.';
+}
+/** Why the worker stopped, unless a worker runs again or it saved no reason. */
+export function workerEndMessage(report?: WorkerReport, device?: WorkerState | null): string | undefined {
+  if (!report || device?.running) return;
+  const { ended, startedAt } = report;
+  if (!ended) {
+    // Only where Kareero sees whether the worker runs can it tell that it ended.
+    return device && startedAt !== undefined && device.intent === 'enabled'
+      ? 'The worker ended without a recorded reason. Start the worker again.' : undefined;
+  }
+  const stopped = `The worker stopped at ${clockTime(ended.at)}`;
+  const store = unreadableStores[ended.reason];
+  if (store) {
+    return `${stopped} because Kareero could not read your ${store} for about half an hour. `
+      + 'This worker sent nothing after that. Close and open Kareero, then start the worker again.';
+  }
+  if (ended.reason === 'searches_save') {
+    return `${stopped} because Kareero could not save to your saved searches for about half an hour. `
+      + `This worker sent nothing after that. ${checkSaving}, then start the worker again.`;
+  }
+  if (ended.reason === 'stopped') return `${stopped} because it was asked to stop.`;
+  if (ended.reason === 'gate_closed') {
+    return `${stopped} because it was paused or removed on this device, or Kareero was updated.`;
+  }
+  if (ended.reason === 'stop_listener') {
+    return `${stopped} because it could no longer be asked to stop. Start the worker again.`;
+  }
+  return `${stopped} for a reason which this version of Kareero does not know. Start the worker again.`;
+}
+const checkSaving = 'Check that the disk has free space and that no other program holds or protects the Kareero data folder';
+/**
+ * What the running or last worker met which concerns every campaign on this device.
+ * Without a device state, Kareero cannot see whether a worker still runs.
+ */
+export function workerTroubleMessages(report?: WorkerReport, device?: WorkerState | null): string[] {
+  if (!report) return [];
+  const messages: string[] = [];
+  const { store, mail, ended, unreadablePlans: plans, unreadableRecords: records } = report;
+  const over = device ? !device.running : false;
+  if (!ended && store) {
+    const met = store.reason === 'searches_save' ? 'save to your saved searches'
+      : `read your ${unreadableStores[store.reason] ?? 'saved data'}`;
+    const check = store.reason === 'searches_save' ? ` ${checkSaving}.` : '';
+    if (over) {
+      messages.push(`Before it ended, the worker could not ${met}, first at ${clockTime(store.at)}.${check}`);
+    } else {
+      messages.push(`The worker could not ${met} at ${clockTime(store.at)}. `
+        + (device ? 'This worker searches and sends nothing while this lasts. It keeps trying and stops after about half an hour.'
+          : 'A running worker searches and sends nothing while this lasts, and stops after about half an hour of it.')
+        + check);
+    }
+  }
+  if (!ended && mail) {
+    const history = mail.reason === 'history_unreadable';
+    const again = ' Close Kareero and open it again if this stays.';
+    if (over) {
+      messages.push(history
+        ? `Before it ended, the worker could not read your application history, first at ${clockTime(mail.at)}, and mail waited.`
+        : `Before it ended, the worker could not finish its mail check at ${clockTime(mail.at)}. Your Gmail approvals show what each approval did.`);
+    } else if (history) {
+      messages.push((device
+        ? `Mail waits since ${clockTime(mail.at)}: Kareero could not read your application history, so no approval sends while this lasts.`
+        : `At its last check the worker could not read your application history, first at ${clockTime(mail.at)}. No approval sends while this lasts.`)
+        + again);
+    } else {
+      messages.push(`The worker could not finish its mail check at ${clockTime(mail.at)}. Your Gmail approvals show what each approval did.`);
+    }
+  }
+  if (plans > 0) {
+    messages.push(plans === 1 ? 'One saved search plan on this device cannot be read. Nothing is searched for it.'
+      : `${plans} saved search plans on this device cannot be read. Nothing is searched for them.`);
+  }
+  if (records > 0) {
+    messages.push(records === 1 ? 'One saved record of your searches cannot be read. No application is sent from it.'
+      : `${records} saved records of your searches cannot be read. No application is sent from them.`);
+  }
+  return messages;
+}
+function notice(value: unknown): WorkerNotice | undefined {
+  return object(value) && typeof value.reason === 'string' && integer(value.at)
+    ? { reason: value.reason, at: value.at } : undefined;
+}
+function workerReport(value: unknown): WorkerReport | undefined {
+  if (!object(value)) return;
+  const ended = notice(value.ended), store = notice(value.store), mail = notice(value.mail);
+  return {
+    ...(integer(value.startedAt) ? { startedAt: value.startedAt } : {}),
+    ...(ended ? { ended } : {}), ...(store ? { store } : {}), ...(mail ? { mail } : {}),
+    unreadablePlans: integer(value.unreadablePlans) ? value.unreadablePlans : 0,
+    unreadableRecords: integer(value.unreadableRecords) ? value.unreadableRecords : 0,
+  };
+}
+function workerHold(value: unknown): value is WorkerHold {
+  return object(value) && typeof value.foundJobs === 'boolean' && integer(value.failures)
+    && (value.answerUnsaved === undefined || typeof value.answerUnsaved === 'boolean')
+    && integer(value.at) && integer(value.until);
+}
 function control(value: unknown): value is Control & Record<string, unknown> {
   return object(value) && integer(value.controlRevision) && typeof value.backgroundEnabled === 'boolean'
     && typeof value.paused === 'boolean' && typeof value.revoked === 'boolean';
@@ -89,10 +217,13 @@ export function createCampaignRunSettings(call: Invoke = invoke) {
       const row: unknown = reply.campaigns[0];
       if (!object(row) || row.campaignId !== campaignId || row.revision !== revision
         || !control(row) || typeof row.unsettled !== 'boolean') throw new Error('Campaign changed');
+      const holds = Array.isArray(row.holds) ? row.holds.filter(workerHold) : [];
+      const report = workerReport(reply.worker);
       return { controlRevision: row.controlRevision, backgroundEnabled: row.backgroundEnabled,
         paused: row.paused, revoked: row.revoked, unsettled: row.unsettled,
         ...(row.pausedAfterLostReplies === true ? { pausedAfterLostReplies: true } : {}),
-        ...(typeof reply.workerCommand === 'string' ? { workerCommand: reply.workerCommand } : {}) };
+        ...(typeof reply.workerCommand === 'string' ? { workerCommand: reply.workerCommand } : {}),
+        ...(holds.length ? { holds } : {}), ...(report ? { report } : {}) };
     },
     async change(scope: Scope, previous: RunSettings, action: CampaignAction, requestId: string) {
       if (!validScope(scope) || !isGoalId(requestId)) throw new Error('Invalid campaign request');

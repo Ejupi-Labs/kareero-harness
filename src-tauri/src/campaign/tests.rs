@@ -8,6 +8,7 @@ mod lost_replies;
 #[path = "network_journey.rs"]
 mod network_journey;
 mod use_after_expiry;
+mod worker_turns;
 #[cfg(all(target_os = "linux", feature = "protected-employer-discovery"))]
 pub(crate) use employer_packet_fixture::review_employer_packets;
 

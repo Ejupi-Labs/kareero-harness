@@ -328,3 +328,17 @@ fn late_source_receipt_after_idle_poll_is_assessed_without_another_source_read()
     assert_eq!(reads, 1);
     assert!(background_step(root, 13).unwrap().is_none());
 }
+
+#[test]
+fn a_posting_too_long_to_ask_about_holds_its_one_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (goal, scope) = seed(root);
+    control(root, goal, scope, 0, "enable_background");
+    let step = background_step(root, 11).unwrap().unwrap();
+    let child = step.permit.children[0].0;
+    complete_assessment(root, &step.permit, child, Err(Error::InvalidRequest), 11).unwrap();
+    let db = open(root, false).unwrap().unwrap();
+    let tx = db.unchecked_transaction().unwrap();
+    assert!(held(&tx, child).unwrap());
+}

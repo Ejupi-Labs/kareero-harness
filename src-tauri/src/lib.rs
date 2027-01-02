@@ -422,7 +422,8 @@ pub fn linux_package_diagnostic(
 }
 
 /// End a save of the Agent session and application history which a stopped process left
-/// unfinished. A process calls this once, when it starts.
+/// unfinished. A process calls this when it starts; a worker's mail turn also asks for it
+/// after two turns which could not read the history.
 pub fn recover_stopped_application_history(root: &std::path::Path) {
     goal_agent::end_stopped_history_save(root);
 }
