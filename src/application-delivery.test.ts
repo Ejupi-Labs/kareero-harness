@@ -143,6 +143,7 @@ it('opens an exact packet by a passive read and makes placement and submission s
       case 'review': return { ...review, kind: 'review' };
       case 'place': return { ...review, revision: 3, kind: 'placed' };
       case 'submit': return { ...confirmed, requestId: command.requestId };
+      case 'stop': throw new Error('No stop was asked for');
     }
   });
   await reachReview();
@@ -1236,7 +1237,7 @@ const unconfirmedEarlier = () => campaignWays({ earlier: {
   applications: [{ ...otherEarlier, confirmed: false }], complete: true } });
 
 /** The page with the ways, and a vacancy check whose press reads the ways again. */
-function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState, ways: () => ApplicationWays,
+function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState | Promise<DeliveryState>, ways: () => ApplicationWays,
   found: 'changed' | null = null) {
   let recent = false;
   const answer = () => ({ checkedAt: 1, recent, found, host: 'jobs.example', sourceUrl: 'https://jobs.example/posting' });
@@ -1247,11 +1248,26 @@ function rereadingDelivery(respond: (command: DeliveryCommand) => DeliveryState,
   providePacketPageLinks(root, { canOpen: () => true, open: vi.fn() });
   close = mountApplicationDelivery(root, { packet, vacancyCheck: vacancyCheck as unknown as VacancyCheckAdapter,
     ways: { read: async () => ways(), openPosting: async () => {} },
-    deliver: async (context, command) => ({ context, state: respond(command) }), onReviewEmail: vi.fn(),
+    deliver: async (context, command) => ({ context, state: await respond(command) }), onReviewEmail: vi.fn(),
     onBack: vi.fn(), onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
 }
 
 const namesNothing = () => campaignWays({ earlier: { applications: [], complete: false } });
+
+it('does not take its own filled form for an application recorded elsewhere', async () => {
+  let placed = false;
+  const own = { listed: 'form_page' as const, goalId: id(3), goalTitle: 'Synthetic goal', confirmed: false, packet: packet.operation };
+  const respond = refusedSubmission('vacancy_check_needed', () => ({ kind: 'ready' }));
+  rereadingDelivery(command => {
+    if (command.action === 'place') placed = true;
+    return respond(command);
+  }, () => placed ? campaignWays({ form: { state: 'filled' }, earlier: { applications: [own], complete: true } }) : campaignWays());
+  await submit();
+  named('Check this vacancy again').click();
+  await flush();
+  expect(feedback()).toContain('submit it there yourself');
+  expect(feedback()).not.toContain('already recorded');
+});
 
 it.each(['ready', 'unsupported', 'not_available'] as const)(
   'keeps the named application on %s when later reads cannot see it', async kind => {
@@ -1429,4 +1445,103 @@ it('stops naming Review browser form in a refusal once that button is withheld',
   expect(key('open')).toBeNull();
   expect(feedback()).toContain('An application form is still open in Chrome.');
   expect(feedback()).not.toContain('Review browser form');
+});
+
+it('advises nothing for a page which cannot be filled in while an application is recorded', async () => {
+  waysDelivery(() => ({ kind: 'ready' }), () => campaignWays({ form: { state: 'no_supported_form' },
+    earlier: { applications: [otherEarlier], complete: true } }));
+  await flush();
+  expect(feedback()).toBe(notOpened);
+  expect(root.textContent).not.toMatch(noAdvice);
+});
+
+const oldCheckWords = 'will not review entries for it now';
+const staleCheck = { checkedAt: 1, recent: false, found: null, host: 'jobs.example', sourceUrl: 'https://jobs.example/posting' };
+
+it.each(['a form which cannot be filled in', 'a job which a refusal calls recorded'])(
+  'says nothing of an old check for %s', async subject => {
+    const refusedJob = subject.startsWith('a job');
+    close = mountApplicationDelivery(root, { packet,
+      vacancyCheck: { read: async () => staleCheck, check: vi.fn() } as unknown as VacancyCheckAdapter,
+      ways: { read: async () => refusedJob ? campaignWays() : unfillable(), openPosting: async () => {} },
+      deliver: async (context, command) => {
+        if (command.action === 'open') throw { code: 'duplicate_application' };
+        return { context, state: { kind: 'ready' } };
+      }, onReviewEmail: vi.fn(), onBack: vi.fn(), onSetup: vi.fn(), announce: vi.fn(), makeId: () => id(40), deadlineMs: 100 }).dispose;
+    await flush();
+    if (refusedJob) {
+      expect(root.textContent).toContain(oldCheckWords);
+      click('open');
+      await flush();
+      click('check');
+      await flush();
+    }
+    expect([...root.querySelectorAll<HTMLElement>('p')]
+      .filter(node => node.textContent!.includes(oldCheckWords) && !node.hidden)).toHaveLength(0);
+  });
+
+it.each(['vacancy_changed', 'vacancy_closed'])(
+  'says not to submit the filled form by hand after %s while an application is recorded', async code => {
+    let recorded = false;
+    rereadingDelivery(refusedSubmission(code, () => ({ kind: 'ready' })), () => recorded ? withEarlier() : campaignWays());
+    await openLetter();
+    click('review');
+    await flush();
+    click('place');
+    await flush();
+    click('submit');
+    await flush();
+    expect(feedback()).not.toContain('do not submit it there');
+    // The other application is recorded meanwhile, and a later check of the posting reads the ways again.
+    recorded = true;
+    named('Check this vacancy again').click();
+    await flush();
+    expect(feedback()).toContain('Kareero did not submit the form and will not submit it.');
+    expect(feedback()).toContain('do not submit it there as well');
+    expect(root.textContent).not.toMatch(noAdvice);
+  });
+
+it('promises no new form for typed entries after a placement refused while an application is recorded', async () => {
+  let recorded = false;
+  rereadingDelivery(command => {
+    if (command.action === 'open') return letter;
+    if (command.action === 'review') return { ...review, kind: 'review' };
+    if (command.action === 'place') return Promise.reject({ code: 'chrome_unreached' });
+    return { kind: 'ready' };
+  }, () => recorded ? withEarlier() : campaignWays());
+  await openLetter();
+  click('review');
+  await flush();
+  click('place');
+  await flush();
+  expect(feedback()).toContain('review the form again. What you typed will be filled in again.');
+  // The other application is recorded meanwhile.
+  recorded = true;
+  named('Check this vacancy again').click();
+  await flush();
+  expect(feedback()).toContain('Kareero could not reach Chrome.');
+  expect(feedback()).not.toContain('filled in again');
+  expect(feedback()).not.toContain('review the form again');
+});
+
+it('keeps a named application and Gmail withheld after a rejected read', async () => {
+  let later: (() => ApplicationWays) | undefined;
+  rereadingDelivery(() => ({ kind: 'ready' }), () => later ? later() : withEarlier());
+  await flush();
+  later = () => { throw new Error('Synthetic unread ways'); };
+  named('Check this vacancy again').click();
+  await flush();
+  expect(root.textContent).toContain('Kareero could not read the ways to apply for this job.');
+  expect(root.textContent).not.toContain('First check');
+  expect(named('Open Manage Gmail approvals')).toBeDefined();
+  expect(key('email')!.disabled).toBe(true);
+  expect(document.getElementById(key('email')!.getAttribute('aria-describedby')!)!.textContent)
+    .toBe('Kareero will not send another application for this job while one is recorded.');
+});
+
+it('asks for a look at earlier applications when the ways were never read', async () => {
+  waysDelivery(() => ({ kind: 'unsupported' }), () => { throw new Error('Synthetic unread ways'); });
+  await flush();
+  expect(root.textContent).toContain(
+    'Kareero could not read the ways to apply for this job. First check whether you have applied for this job already.');
 });

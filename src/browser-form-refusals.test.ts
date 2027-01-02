@@ -27,7 +27,7 @@ const exclusions = [...native('goal_agent/employer_exclusions')
 const stepCodes = [
   ...named(delivery), ...named(native('goal_agent/companion_application')), ...vacancy, ...exclusions,
   ...named(native('goal_agent/material_claim')),
-  ...['check_delivery', 'check_application', 'claim_application']
+  ...['check_delivery', 'check_application', 'check_other_applications', 'claim_application', 'claim_filled_form']
     .flatMap(name => named(body('goal_agent/history', name))),
   ...[...body('goal_agent/companion_delivery', 'from(stop: HostStop)').matchAll(/=> "([a-z_]+)"/gu)].map(match => match[1]),
 ].filter(code => !afterClaim.includes(code));

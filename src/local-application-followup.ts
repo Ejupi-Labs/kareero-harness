@@ -42,7 +42,11 @@ export type SentApplication = {
 } & (
   | { listed: 'goal_applications'; applicationId: string }
   | { listed: 'gmail_approvals' }
-  | { listed: 'form_page'; packet: PacketOperation }
+  | {
+    listed: 'form_page'; packet: PacketOperation;
+    /** What the person reported about a filled form, which Kareero did not submit. */
+    reported?: 'submitted' | 'not_sure' | 'unreadable';
+  }
 );
 export type SentApplications = {
   applications: SentApplication[];
@@ -117,7 +121,10 @@ function sentApplication(value: unknown): SentApplication {
   if (value.listed === 'gmail_approvals') return { ...row, listed: value.listed };
   const { packet } = value;
   if (value.listed !== 'form_page' || !record(packet) || !isGoalId(packet.packetVersionId) || !digest(packet.reviewDigest)) invalid();
-  return { ...row, listed: value.listed, packet: { packetVersionId: packet.packetVersionId, reviewDigest: packet.reviewDigest } };
+  const reported = value.reported;
+  if (reported !== undefined && reported !== 'submitted' && reported !== 'not_sure' && reported !== 'unreadable') invalid();
+  return { ...row, listed: value.listed, packet: { packetVersionId: packet.packetVersionId, reviewDigest: packet.reviewDigest },
+    ...(reported ? { reported } : {}) };
 }
 
 function sentApplications(value: unknown): SentApplications | null {

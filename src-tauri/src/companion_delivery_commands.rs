@@ -10,6 +10,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
+mod sessions;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReadApplication {
@@ -101,16 +103,49 @@ pub(crate) enum ApplicationChange {
         session_id: Uuid,
         approval: Approval,
     },
-    Stop {
-        session_id: Uuid,
-        approval: Approval,
-    },
 }
 
-#[derive(Default)]
-pub(crate) struct LiveApplication {
-    #[cfg(windows)]
-    host: std::sync::Mutex<Option<application::Host>>,
+#[cfg(windows)]
+pub(crate) type LiveApplication = sessions::Sessions<application::Host>;
+#[cfg(not(windows))]
+pub(crate) type LiveApplication = sessions::Sessions<sessions::NoHost>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StopApplication {
+    goal_id: Uuid,
+    approval: Approval,
+    answer: crate::goal_agent::delivery_reports::Answer,
+}
+
+/// Stop a filled form with the person's answer, with a browser session or
+/// without one, on every system.
+#[tauri::command]
+pub(crate) async fn stop_companion_application<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, std::sync::Arc<LiveApplication>>,
+    input: StopApplication,
+) -> Result<Status, Error> {
+    let root = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| Error::new("store_unavailable"))?;
+    let state = std::sync::Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        state.stopping(input.approval.attempt_id, || {
+            reviewed_application::stop(&root, input.goal_id, input.approval, input.answer)
+        })
+    })
+    .await
+    .map_err(|_| Error::new("write_outcome_unknown"))?
+}
+
+/// Whether the browser host runs a command, and which form it holds.
+#[tauri::command]
+pub(crate) fn get_companion_application_session(
+    state: State<'_, std::sync::Arc<LiveApplication>>,
+) -> sessions::Lookup {
+    state.lookup()
 }
 
 #[tauri::command]
@@ -145,11 +180,15 @@ pub(crate) async fn manage_companion_application<R: tauri::Runtime>(
     }
 }
 
-/// Open a browser form through the desktop command itself, in a desktop whose
-/// data folder is `root`. Returns the code it answered with. Linux only: on Windows
-/// a simulated desktop needs a manifest which unit test programs do not have.
+/// Call a browser form command through the desktop itself, in a desktop whose
+/// data folder is `root`. Linux only: on Windows a simulated desktop needs a
+/// manifest which unit test programs do not have.
 #[cfg(all(test, target_os = "linux"))]
-pub(crate) fn open_code(root: &std::path::Path, selection: &Selection) -> String {
+pub(crate) fn command(
+    root: &std::path::Path,
+    name: &str,
+    input: Value,
+) -> std::result::Result<Value, Value> {
     use tauri::{
         WebviewWindowBuilder,
         ipc::{CallbackFn, InvokeBody},
@@ -161,29 +200,37 @@ pub(crate) fn open_code(root: &std::path::Path, selection: &Selection) -> String
     context.config_mut().identifier = root.to_str().unwrap().into();
     let app = mock_builder()
         .manage(std::sync::Arc::new(LiveApplication::default()))
-        .invoke_handler(tauri::generate_handler![manage_companion_application])
+        .invoke_handler(tauri::generate_handler![
+            manage_companion_application,
+            stop_companion_application,
+            get_companion_application_session
+        ])
         .build(context)
         .unwrap();
     assert_eq!(app.path().app_local_data_dir().unwrap(), root);
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
-    let error = get_ipc_response(
+    get_ipc_response(
         &window,
         InvokeRequest {
-            cmd: "manage_companion_application".into(),
+            cmd: name.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: "tauri://localhost/index.html".parse().unwrap(),
-            body: InvokeBody::Json(serde_json::json!({
-                "input":{"action":"open","selection":selection}
-            })),
+            body: InvokeBody::Json(serde_json::json!({ "input": input })),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.into(),
         },
     )
-    .map(|_| ())
-    .unwrap_err();
+    .map(|reply| reply.deserialize().unwrap())
+}
+
+/// The code with which opening a browser form answered.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn open_code(root: &std::path::Path, selection: &Selection) -> String {
+    let input = serde_json::json!({"action":"open","selection":selection});
+    let error = command(root, "manage_companion_application", input).unwrap_err();
     error["code"].as_str().unwrap().into()
 }
 

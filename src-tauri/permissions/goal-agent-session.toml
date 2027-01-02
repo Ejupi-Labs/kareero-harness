@@ -6,6 +6,8 @@ commands.allow = [
   "get_companion_application_context",
   "manage_companion_connection",
   "manage_companion_application",
+  "stop_companion_application",
+  "get_companion_application_session",
   "get_goal_agent_session",
   "get_captured_packet_attachments",
   "get_goal_agent_choices",

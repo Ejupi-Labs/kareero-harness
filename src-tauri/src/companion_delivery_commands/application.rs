@@ -1,4 +1,7 @@
-use super::{ApplicationChange, Error, LiveApplication, Selection, installed_cli};
+use super::{
+    ApplicationChange, Error, LiveApplication, Selection, installed_cli,
+    sessions::{FormHost, OpenForm},
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +15,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 const LIMIT: usize = 16 * 1024;
 const UNAVAILABLE: &str = "companion_unavailable";
 
-pub(super) struct Host {
+pub(crate) struct Host {
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -97,12 +100,14 @@ fn inspect(review: &Value) -> Result<Value, Error> {
     serde_json::from_slice(&reply.stdout).map_err(|_| unavailable())
 }
 
-impl Host {
+impl FormHost for Host {
     fn active(&mut self) -> bool {
         self.expires_at > time::OffsetDateTime::now_utc().unix_timestamp()
             && self.child.try_wait().ok().flatten().is_none()
     }
+}
 
+impl Host {
     fn open(selection: &Selection) -> Result<(Self, Value), Error> {
         let unavailable = || Error::new(UNAVAILABLE);
         let (_, _, cli) = installed_cli()?;
@@ -158,6 +163,16 @@ pub(super) fn request(state: &LiveApplication, change: ApplicationChange) -> Res
                 return Err(Error::new("companion_session_active"));
             }
             let (started, opened) = Host::open(&selection)?;
+            state.opened(OpenForm {
+                session_id: started.session_id,
+                goal_id: selection.reference.goal_id,
+                campaign_id: selection.reference.campaign_id,
+                assessment_id: selection.assessment_id,
+                packet_version_id: selection.packet.packet_version_id,
+                review_digest: selection.packet.review_digest.clone(),
+                attempt_id: None,
+                expires_at: started.expires_at,
+            });
             *host = Some(started);
             return Ok(opened);
         }
@@ -185,14 +200,6 @@ pub(super) fn request(state: &LiveApplication, change: ApplicationChange) -> Res
             json!({"action":"submit","approval":approval}),
             true,
         ),
-        ApplicationChange::Stop {
-            session_id,
-            approval,
-        } => (
-            session_id,
-            json!({"action":"stop","approval":approval}),
-            true,
-        ),
     };
     let active = host
         .as_mut()
@@ -202,6 +209,13 @@ pub(super) fn request(state: &LiveApplication, change: ApplicationChange) -> Res
     let ended = matches!(&result, Ok(Err(refusal)) if refusal.ends_session());
     if terminal || ended || result.is_err() {
         *host = None;
+        state.closed();
+    } else if let Ok(Ok(reply)) = &result
+        && let Some(attempt) = reply["attemptId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        state.reviewed(attempt);
     }
     result?
 }

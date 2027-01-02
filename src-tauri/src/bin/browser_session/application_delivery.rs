@@ -18,7 +18,6 @@ enum Step {
     Review { choices: Vec<Choice> },
     Place { approval: Approval },
     Submit { approval: Approval },
-    Stop { approval: Approval },
 }
 
 /// What Chrome shows now. A command which gets no answer and a session past its
@@ -298,12 +297,6 @@ pub(super) fn drive(
                     provider_receipt(attempt, live.activate(client, disclosures).ok()?)
                 });
                 return reply(output, result);
-            }
-            Step::Stop { approval } => {
-                return reply(
-                    output,
-                    delivery::stop(root, selection.reference.goal_id, approval),
-                );
             }
         }
     }
