@@ -26,7 +26,7 @@ Kareero will not send an application to an excluded employer or fill in its form
 
 ### Matching
 
-One check, made where the sending record is claimed and therefore before any row is written or any personal data leaves, decides for every route.
+One check, made where the sending record is claimed and therefore before any row is written or any personal data leaves, decides for every route. That check asks first whether an application to the job is already recorded, and by every route which claims a record that is then the reason named. The exclusions are a gate of their own, asked whenever no application is recorded. The reservation which a browser form holds for itself is not another application, so an exclusion still stops its submission. The questions asked earlier, when a form is opened or reviewed or an application is approved, know only the exclusions.
 
 | What matches | A send the person reviews | An automatic send |
 | --- | --- | --- |
