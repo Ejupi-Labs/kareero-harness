@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -424,6 +425,66 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                 self.app.chmod(0o700)
                 self.still_confirmed()
 
+    def test_every_browser_is_told_about_a_data_folder_which_its_receiver_refuses(self):
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser):
+                self.start(browser)
+                self.install(self.current)
+                told = f"{browser.capitalize()} cannot send listings to Kareero:"
+                written = self.pairing_files()
+                for mode, reason in ((0o770, str(self.app)), (0o777, f"{self.app} is shared")):
+                    self.app.chmod(mode)
+                    self.assertTrue(self.refuses(), "the receiver did not refuse")
+                    for words in (self.install(self.current), self.manage("status")):
+                        self.assertIn(told, words)
+                        self.assertIn("The pairing is kept, and Kareero itself is ready to use.", words)
+                        self.assertIn(reason, words)
+                        self.assertNotIn(" pair ", words)
+                    self.assertEqual(stat.S_IMODE(self.app.stat().st_mode), mode)
+                moved = self.home / "other disk"
+                self.app.chmod(0o700)
+                self.app.rename(moved)
+                self.app.symlink_to(moved)
+                self.assertTrue(self.refuses(), "the receiver did not refuse")
+                for words in (self.install(self.current), self.manage("status")):
+                    self.assertIn(told, words)
+                    self.assertIn(f"Reason: {self.app} is a link.", words)
+                    self.assertIn("The pairing is kept.", words)
+                    self.assertNotIn("ready to use", words)
+                self.app.unlink()
+                moved.rename(self.app)
+                self.assertTrue(self.pairing_files() == written, "a pairing which is right was written")
+                self.assertEqual(self.manage("status"), "")
+                self.still_confirmed()
+
+    def test_a_renewal_which_changes_the_copy_still_names_a_folder_which_firefox_refuses(self):
+        self.start("firefox")
+        release = self.current
+        with patch.object(sys, "path", [str(release), *sys.path]), patch.dict(sys.modules), \
+                patch.object(sys, "dont_write_bytecode", True):
+            sys.modules.pop("pair_listing_browser", None)
+            spec = importlib.util.spec_from_file_location("linux_install", release / "linux_install.py")
+            manager = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(manager)
+            # Only the group of this person may write, on whichever computer this runs.
+            private = patch.object(sys.modules["pair_listing_browser"], "only_owner_writes",
+                                   lambda _, metadata: not metadata.st_mode & 0o002)
+            self.app.chmod(0o770)
+            for action, receiver in (("install", self.current), ("rollback", self.earlier)):
+                with self.subTest(action=action):
+                    said = []
+                    with private, patch.object(manager, "say", lambda *lines: said.extend(lines)), \
+                            patch.dict(os.environ, self.env, clear=True), \
+                            patch.object(sys, "argv", ["linux_install.py", action]), \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        manager.main()
+                    self.has_receiver_of(receiver)
+                    self.assertTrue(self.refuses(), "the receiver did not refuse")
+                    self.assertEqual(len(said), 3)
+                    self.assertIn(KEPT, said[0])
+                    self.assertIn("Firefox cannot send listings to Kareero:", said[1])
+                    self.assertIn(str(self.app), said[2])
+
     def test_a_data_folder_copied_to_another_home_gets_the_files_to_move(self):
         self.start()
         registration = (self.manifest.stat().st_ino, self.manifest.read_bytes())
@@ -473,7 +534,28 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         cli.unlink()
         menu = self.home / "moved data/applications/com.ejupilabs.kareero.desktop"
         menu.write_bytes(menu.read_bytes() + b"Hidden=true\n")
-        self.assertIn(f"A different desktop entry exists: {menu}. Move it to another folder,", refused())
+        move = "Move it to another folder, then run the installer again."
+        self.assertIn(f"A different desktop entry exists: {menu}. {move}", refused())
+        entry = menu.read_bytes()
+        target = self.home / "managed elsewhere"
+        target.write_bytes(entry)
+        for shape, said in (("link", "A link is where a file belongs"),
+                            ("folder", "A folder is where a file belongs"),
+                            ("too large", "Expected a bounded regular file")):
+            with self.subTest(shape=shape):
+                menu.unlink()
+                if shape == "link":
+                    menu.symlink_to(target)
+                elif shape == "folder":
+                    menu.mkdir()
+                else:
+                    menu.write_bytes(bytes(8193))
+                self.assertIn(f"{said}: {menu}. {move}", refused())
+                self.assertTrue(os.path.lexists(menu), "the entry was moved")
+                self.assertTrue(target.read_bytes() == entry, "the link was followed")
+                if shape == "folder":
+                    menu.rmdir()
+                    menu.write_bytes(entry)
 
     def test_status_names_a_missing_copy(self):
         self.start()

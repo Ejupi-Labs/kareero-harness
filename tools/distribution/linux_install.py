@@ -17,9 +17,9 @@ import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
-from pair_listing_browser import (BROWSERS, absolute, configuration, ensure_directory, flush_directory,
-                                  inspect_pairing, paths_for, read_file, read_record, recorded_paths,
-                                  refuse_linked_folders, renew, write_new)
+from pair_listing_browser import (BROWSERS, RegistrationError, absolute, configuration, ensure_directory,
+                                  flush_directory, inspect_pairing, linked_folder, paths_for, read_file, read_record,
+                                  recorded_paths, refuse_linked_folders, renew, shared_directory, write_new)
 
 SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
@@ -334,9 +334,14 @@ def entry_points(q, root, bin_dir, apps, secret_helper):
             *("  " + path for path in found),
             "Remove them, then run the installer again. The installer removes none of them.",
             f"If that is the installation you use, set XDG_DATA_HOME to {other.parent} in this terminal instead."]))
-    if os.path.lexists(menu) and read(menu, 8192) != desired:
-        raise ValueError(f"A different desktop entry exists: {menu}. Move it to another folder, "
-                         "then run the installer again.")
+    move = "Move it to another folder, then run the installer again."
+    try:
+        other_entry = os.path.lexists(menu) and read(menu, 8192) != desired
+    except RegistrationError as error:
+        # A link, a folder or a file too large to be an entry.
+        raise ValueError(f"{error}. {move}") from None
+    if other_entry:
+        raise ValueError(f"A different desktop entry exists: {menu}. {move}")
     if q == "verify":
         if not menu.is_file() or any(not (bin_dir / n).is_symlink() for n in links):
             raise ValueError("Installed entry points are incomplete.")
@@ -415,6 +420,18 @@ def say(*lines):
             data = data[os.write(sys.stderr.fileno(), data):]
 
 
+def refuse_data_folder(app):
+    """Refuse a data folder which the receiver of any browser refuses."""
+    metadata = app.lstat()
+    if stat.S_ISLNK(metadata.st_mode):
+        raise linked_folder(app)
+    if metadata.st_uid != os.getuid() or metadata.st_mode & 0o002:
+        raise shared_directory(app, metadata.st_uid)
+    if metadata.st_mode & 0o020:
+        raise ValueError(f"Kareero's own folder {app} can be changed by a group. Open Kareero once, "
+                         "which makes the folder private again.")
+
+
 def renew_or_report_pairing(app, receiver, manager, *, change):
     """Give a paired browser the receiver of the active release, or say what the
     person can do. Without change, only say it."""
@@ -436,19 +453,18 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         elif renew(app, receiver):
             say(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
                 "is now the one of this release.")
-        # The copy is right. Firefox also refuses the folders which lead to it.
-        if record["browser"] == "firefox":
-            try:
+        # The copy is right. A receiver also refuses some folders which it reads.
+        try:
+            # Only Firefox's receiver looks at the folders which lead to these files.
+            if record["browser"] == "firefox":
                 for path in (record_path, *recorded_paths(app, record).values()):
                     ensure_directory(path.parent, create=False)
-                # No receiver reads a data folder which any group can write to.
-                if app.lstat().st_mode & 0o022:
-                    raise ValueError(f"Kareero's own folder {app} can be changed by a group. Open Kareero once, "
-                                     "which makes the folder private again.")
-            except (OSError, ValueError) as error:
-                say("Firefox cannot send listings to Kareero: its receiver, the program which passes your listings "
-                    "to Kareero, refuses a folder of the pairing. The pairing is kept, and Kareero itself is ready "
-                    "to use.", f"Reason: {error}")
+            refuse_data_folder(app)
+        except (OSError, ValueError) as error:
+            # Kareero itself does not use a data folder which is a link.
+            ready = "" if app.is_symlink() else ", and Kareero itself is ready to use"
+            say(f"{name} cannot send listings to Kareero: its receiver, the program which passes your listings "
+                f"to Kareero, refuses a folder of the pairing. The pairing is kept{ready}.", f"Reason: {error}")
     # The release is already selected. No fault of the pairing may undo or hide that.
     except Exception as error:
         if commands:

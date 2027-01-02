@@ -31,6 +31,8 @@ BROWSERS = {
 }
 MODES = {"executable": 0o700, "pairing": 0o600, "manifest": 0o600}
 MAX_BINARY = 128 * 1024 * 1024
+# Linux takes no longer path, its closing zero byte included.
+PATH_BYTES = 4096
 
 
 class RegistrationError(ValueError):
@@ -396,13 +398,27 @@ def parsed_record(path):
     registration = record["manifestPath"]
     try:
         encoded = os.fsencode(registration)
-        possible = b"\0" not in encoded and all(len(part) <= 255 for part in encoded.split(b"/"))
+        # The hidden file beside the registration has the longest path.
+        beside = os.fsencode(staged(Path(registration), record["id"]))
+        possible = (b"\0" not in encoded and all(len(part) <= 255 for part in encoded.split(b"/"))
+                    and len(beside) < PATH_BYTES)
     except UnicodeError:
         possible = False
     full = os.path.isabs(registration) and ".." not in Path(registration).parts
-    if not possible or not full:
+    fault = None
+    if not possible:
+        fault = "no file can have"
+    elif not full:
+        fault = "is not a full path"
+    elif any(part in ("", ".") for part in registration.split("/")[1:]):
+        # Pairing keeps the two slashes with which a setting may begin.
+        written = None
+        with contextlib.suppress(KeyError, ValueError):
+            written = str(paths_for(path.parent, configuration(record["browser"]), record["browser"])["manifest"])
+        if registration != written:
+            fault = "is not written in its plain form, with an empty part or a part which is only a dot"
+    if fault:
         shown = "".join(c if c.isprintable() else repr(c)[1:-1] for c in registration)
-        fault = "no file can have" if not possible else "is not a full path"
         raise RegistrationError(
             f"The record of the pairing, {path}, names a registration at a path which {fault}: {shown}"
         )
@@ -488,12 +504,35 @@ def payloads(paths, binary, origin):
     }
 
 
+def other_data_folder(registration, app):
+    """The other data folder whose receiver this registration names, if it is there."""
+    try:
+        receiver = Path(json.loads(read_file(registration, 8192)[0])["path"])
+        folder = receiver.parents[1]
+        if (receiver.is_absolute()
+                and receiver == paths_for(folder, folder, "firefox")["executable"]
+                and folder.name == app.name
+                and receiver.is_file()
+                and not os.path.samefile(folder, app)):
+            return folder
+    except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+        pass
+    return None
+
+
 def prepare(record_path, paths, data, browser, origin):
-    for path in paths.values():
+    for kind, path in paths.items():
         if os.path.lexists(path):
+            move = "Move that file to another folder, then pair again."
+            other = other_data_folder(path, record_path.parent) if kind == "manifest" else None
+            if other:
+                move = (
+                    f"It is the registration of the Kareero installation whose data folder is {other}. "
+                    "Moving it stops that installation from receiving listings from this browser. "
+                    "To pair this one, move that file to another folder, then pair again."
+                )
             raise RegistrationError(
-                f"An unmanaged destination already exists: {path}. Nothing was replaced. "
-                "Move that file to another folder, then pair again."
+                f"An unmanaged destination already exists: {path}. Nothing was replaced. {move}"
             )
     transaction = str(uuid.uuid4())
     record = {

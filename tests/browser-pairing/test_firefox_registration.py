@@ -83,6 +83,31 @@ class FirefoxRegistration(unittest.TestCase):
         self.assertTrue(self.manifest.is_symlink())
         self.assertEqual(foreign.read_bytes(), b"unmanaged fixture")
 
+    def test_a_registration_of_another_data_folder_is_named_with_what_moving_it_ends(self):
+        self.assertEqual(self.install().returncode, 0)
+        first = self.home / "owned-data" / "com.ejupilabs.kareero"
+        written = self.manifest.read_bytes()
+        self.env["XDG_DATA_HOME"] = str(self.home / "second data")
+        ends = "Moving it stops that installation from receiving listings from this browser."
+        refused = self.install()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"{self.manifest}. Nothing was replaced.", refused.stderr)
+        self.assertIn(f"the Kareero installation whose data folder is {first}. {ends}", refused.stderr)
+        self.assertTrue(self.manifest.read_bytes() == written, "the registration changed")
+        receiver = first / "native-messaging" / "kareero-listing-host"
+        other = json.dumps({"path": "/bin/true"}).encode()
+        for case, data in (("receiver gone", written), ("another program", other), ("not JSON", b"{"),
+                           ("a list", b"[]"), ("deeply nested", b"[" * 8000)):
+            with self.subTest(case=case):
+                if case == "receiver gone":
+                    receiver.unlink()
+                self.manifest.write_bytes(data)
+                refused = self.install()
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(f"{self.manifest}. Nothing was replaced. Move that file to another folder,",
+                              refused.stderr)
+                self.assertNotIn(ends, refused.stderr)
+
     def test_two_data_roots_serialize_publication_and_removal_of_the_same_manifest(self):
         wrapper = """
 import fcntl, os, runpy, sys

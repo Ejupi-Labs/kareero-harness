@@ -227,10 +227,41 @@ class ReceiverRenewal(unittest.TestCase):
         registration = value["manifestPath"]
         for fault, changed in (("no file can have", "/" + "a" * 256 + registration),
                                ("is not a full path", registration.lstrip("/")),
-                               ("is not a full path", "/.." + registration)):
+                               ("is not a full path", "/.." + registration),
+                               ("no file can have", "/" + "/".join("a" * 250 for _ in range(17)) + registration),
+                               ("is not written in its plain form", "/" + registration),
+                               ("is not written in its plain form", "/." + registration),
+                               ("is not written in its plain form",
+                                registration.replace("/google-chrome/", "//google-chrome/"))):
             with self.subTest(fault=fault):
                 self.record.write_bytes(self.tool.json_bytes({**value, "manifestPath": changed}))
-                self.refused(f"listing-host-install.json, names a registration at a path which {fault}: ")
+                self.refused(f"listing-host-install.json, names a registration at a path which {fault}.*: ")
+
+    def test_a_registration_path_is_judged_as_a_whole_and_as_pairing_writes_it(self):
+        self.paired()
+        value = json.loads(self.record.read_bytes())
+        # The longest path whose hidden file Linux still takes, and one byte more.
+        tail = "/google-chrome/NativeMessagingHosts/" + NAME
+        longest = self.tool.PATH_BYTES - 1 - len(".") - len(".install-") - len(value["id"])
+        for length, accepted in ((longest, True), (longest + 1, False)):
+            with self.subTest(accepted=accepted):
+                filler = "/a" * ((length - len(tail)) // 2)
+                path = filler + "a" * ((length - len(tail)) % 2) + tail
+                self.assertEqual(len(path), length)
+                self.record.write_bytes(self.tool.json_bytes({**value, "manifestPath": path}))
+                if accepted:
+                    self.assertEqual(self.tool.read_record(self.record)["manifestPath"], path)
+                    with self.assertRaisesRegex(self.tool.RegistrationError, "A file of the pairing is missing"):
+                        self.tool.renew(self.app, self.new)
+                else:
+                    self.refused("names a registration at a path which no file can have: ")
+        # A setting may begin with two slashes, and pairing then records them.
+        home = self.paired(name="doubled", CHROME_CONFIG_HOME="/" + str(self.root / "set"))
+        recorded = json.loads(self.record.read_bytes())["manifestPath"]
+        self.assertTrue(recorded.startswith("//"), "the setting was rewritten")
+        settings = {"HOME": str(home), "CHROME_CONFIG_HOME": "/" + str(self.root / "set")}
+        with unittest.mock.patch.dict(os.environ, settings):
+            self.assertIs(self.tool.renew(self.app, self.new), True)
 
     def test_the_folder_of_the_old_copy_is_flushed_before_the_record_is_replaced(self):
         self.paired()
