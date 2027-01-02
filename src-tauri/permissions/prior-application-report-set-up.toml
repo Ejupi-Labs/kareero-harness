@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-prior-application-report-set-up"
+description = "Set up or finish application reports after a stopped save, in the current Direct History child."
+commands.allow = ["recover_stopped_application_reports"]

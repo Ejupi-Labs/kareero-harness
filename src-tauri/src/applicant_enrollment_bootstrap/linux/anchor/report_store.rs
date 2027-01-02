@@ -16,6 +16,7 @@ use writing_store::{absent, append_owner, create_empty, matches, named, read_rec
 #[allow(dead_code)]
 pub(crate) mod exclusion_store;
 pub(crate) mod experience_store;
+pub(crate) mod stopped_first_save;
 struct StoreNames {
     purpose: StorePurpose,
     record: &'static CStr,
@@ -393,18 +394,7 @@ impl<'a> RecordView<'a> {
             .split(|byte| *byte == b'\n')
             .next()
             .ok_or(Unconfirmed)?;
-        let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
-        let (exclusions, experience) = match store.purpose {
-            StorePurpose::Reports => (None, None),
-            StorePurpose::Exclusions => (Some(previous.exclusions.ok_or(Unconfirmed)?), None),
-            StorePurpose::Experiences => {
-                (None, Some(previous.private_experience.ok_or(Unconfirmed)?))
-            }
-        };
-        let mut unused = OwnerRecord::unused(owner, &file, exclusions, experience)?;
-        // Later comparisons and the store's scope use the recorded witnesses.
-        unused.record = previous.record.rejoin(&file, false)?.clone();
-        unused.profile = previous.profile.rejoin(owner.profile, true)?.clone();
+        let unused = recorded_unused(owner, store, &file, first)?;
         let mut expected = unused.line()?;
         let identity = if expected == bytes {
             unused
@@ -555,6 +545,27 @@ impl<'a> RecordView<'a> {
             .then_some(())
             .ok_or(Unconfirmed)
     }
+}
+
+/// The unused line which this account and store must have recorded, as `first`
+/// gives it for the durable identifiers and the recorded witnesses.
+fn recorded_unused(
+    owner: &HeldWritingOwner<'_>,
+    store: &StoreNames,
+    file: &File,
+    first: &[u8],
+) -> Result<OwnerRecord, Unconfirmed> {
+    let previous: OwnerRecord = serde_json::from_slice(first).map_err(|_| Unconfirmed)?;
+    let (exclusions, experience) = match store.purpose {
+        StorePurpose::Reports => (None, None),
+        StorePurpose::Exclusions => (Some(previous.exclusions.ok_or(Unconfirmed)?), None),
+        StorePurpose::Experiences => (None, Some(previous.private_experience.ok_or(Unconfirmed)?)),
+    };
+    let mut unused = OwnerRecord::unused(owner, file, exclusions, experience)?;
+    // Later comparisons and the store's scope use the recorded witnesses.
+    unused.record = previous.record.rejoin(file, false)?.clone();
+    unused.profile = previous.profile.rejoin(owner.profile, true)?.clone();
+    Ok(unused)
 }
 
 impl StoreNames {
@@ -1023,29 +1034,40 @@ fn with_store<T>(
     custody.current().then_some(result).ok_or(Unconfirmed)
 }
 
-/// End a transaction which a stopped save left in either private report store.
-pub(super) fn restore_stopped(config: &Path, profile: &Path) {
-    for store in [&REPORTS, &EXPERIENCES] {
-        let _ = with_protected_writing(config, profile, WritingAccess::Write, |owner| {
-            with_store(owner, store, &|| true, |pair, custody| {
-                let Some(pair) = pair else {
-                    return Ok(());
-                };
-                if !stopped_save::journal_active(pair.journal)? {
-                    return Ok(());
-                }
-                if !custody.admit_content_writes() {
-                    return Err(Unconfirmed);
-                }
-                stopped_save::end_stopped_transaction(
-                    pair.journal,
-                    pair.write_journal.ok_or(Unconfirmed)?,
-                    pair.write()?,
-                    custody,
-                )
-            })
-        });
-    }
+/// End a transaction which a stopped save left in the report, exclusion and
+/// private note stores, each by itself and in that order.
+pub(super) fn restore_stopped(config: &Path, profile: &Path) -> [Result<(), Unconfirmed>; 3] {
+    [&REPORTS, &EXCLUSIONS, &EXPERIENCES].map(|store| {
+        with_protected_writing(config, profile, WritingAccess::Write, |owner| {
+            end_stopped(owner, store, &|| true)
+        })
+    })
+}
+
+/// SQLite's own rollback of the transaction which a stopped save left in a
+/// store whose creation is complete.
+fn end_stopped(
+    owner: &HeldWritingOwner<'_>,
+    store: &'static StoreNames,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    with_store(owner, store, live, |pair, custody| {
+        let Some(pair) = pair else {
+            return Ok(());
+        };
+        if !stopped_save::interrupted_transaction(pair.main, pair.journal)? {
+            return Ok(());
+        }
+        if !custody.admit_content_writes() {
+            return Err(Unconfirmed);
+        }
+        stopped_save::end_stopped_transaction(
+            pair.journal,
+            pair.write_journal.ok_or(Unconfirmed)?,
+            pair.write()?,
+            custody,
+        )
+    })
 }
 
 /// Invoked only after a deliberate, previously unclaimed form Save has bound its
@@ -1057,6 +1079,47 @@ pub(crate) fn prepare_first_then<T>(
     visit: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<T, Unconfirmed>,
 ) -> Result<T, Unconfirmed> {
     prepare_store(owner, &REPORTS, live, visit)
+}
+
+/// Where the report files of an account are, for tests which stop a save.
+#[cfg(test)]
+pub(crate) fn writing_directory(config: &Path, profile: &Path) -> PathBuf {
+    with_protected_writing(config, profile, WritingAccess::Read, |owner| {
+        Ok(owner.workspace_location.join(&owner.writing_name))
+    })
+    .unwrap()
+}
+
+/// Why the reports cannot be read, when the page can say so or offer an action.
+/// Nothing is written.
+pub(crate) fn stopped(
+    owner: &HeldWritingOwner<'_>,
+) -> Result<Option<stopped_first_save::Stopped>, Unconfirmed> {
+    stopped_first_save::stopped(owner, &REPORTS)
+}
+
+/// The person's deliberate completion of a first save which stopped. `format`
+/// adds the empty tables, which needs the posting the person is on. A complete
+/// store is left alone and `format` is not run.
+pub(crate) fn complete_first_then(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+    format: impl FnOnce(ReportPair<'_>, &ReportCustody<'_>) -> Result<(), Unconfirmed>,
+) -> Result<(), Unconfirmed> {
+    if !stopped_first_save::complete_creation(owner, &REPORTS, live)? {
+        return Ok(());
+    }
+    with_store(owner, &REPORTS, live, |pair, custody| {
+        format(pair.ok_or(Unconfirmed)?, custody)
+    })
+}
+
+/// The person's deliberate undoing of a later save which stopped.
+pub(crate) fn finish_save(
+    owner: &HeldWritingOwner<'_>,
+    live: &dyn VisitCheck,
+) -> Result<(), Unconfirmed> {
+    stopped_first_save::finish_save(owner, &REPORTS, live)
 }
 
 fn prepare_store<T>(
