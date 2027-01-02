@@ -8,7 +8,11 @@
 
 ## Check a job saved yesterday
 
-Use private fixtures with one original Odoo job and, separately, a public posting. Link each to its chosen goal and reopen after its original operation is more than a day old. Check by the exact original identifiers, including a lost acknowledgement. Confirm the same receipt, committing exchange, saved contents, goal and an empty pending slot. No grant or replay. Send a newly reviewed posting and confirm that the old Check reports another waiting item without replacing it. The original submit, stale retry, future first-seen time, wrong operation, different principal or digest, reused status exchange, expired uncommitted attempt and missing or inconsistent history cannot free the browser to send. Keep independent installed and controlled results separate.
+Use private fixtures with one original Odoo job and, separately, a public posting. Link each to its chosen goal and reopen after its original operation is more than a day old. Check by the exact original identifiers, including a lost acknowledgement. Confirm the same receipt, committing exchange, saved contents, goal and an empty pending slot. No grant or replay, also with a first-seen time after the present one. Send a newly reviewed posting and confirm that the old Check reports another waiting item without replacing it. The original submit, a stale retry, a wrong digest, a reused status exchange and missing or inconsistent history cannot free the browser to send. Keep independent installed and controlled results separate.
+
+## Check a send which left no trace
+
+Use an empty private inbox. Check an attempt which the desktop never received, confirm the answer that it was not saved, then deliver its original submit and confirm the refusal. Repeat with another posting waiting, then link it and deliver the late submit. Repeat an unsaved check after more than 24 hours and confirm that it is answered again. A check of another browser about the same number gets no receipt.
 
 ## Reopen the selected browser assessment on installed Linux
 

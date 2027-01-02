@@ -1,6 +1,6 @@
 # Keep a public Lever posting in a saved goal
 
-[User task](https://github.com/Ejupi-Labs/kareero-harness/issues/120) · [Paired browser](https://github.com/Ejupi-Labs/kareero-browser-extension/issues/27) · [Contract](contracts/lever-posting.md)
+[User task](https://github.com/Ejupi-Labs/kareero-harness/issues/120) · [Paired browser](https://github.com/Ejupi-Labs/kareero-browser-extension/issues/27) · [Contract](contracts/lever-posting.md) · [Unconfirmed sends](contracts/settle-an-unconfirmed-send.md)
 
 ## Review the original job
 
@@ -27,7 +27,9 @@ One trusted Send, one accepted posting, one desktop receipt, one exact goal and 
 
 ## Return on a later day
 
-**FR-05.** After linking yesterday's job, I can use **Check review status** to recover its original receipt and find out whether there is room for a different listing. A matching committed record remains evidence of what happened while its assigned observation exists. The 24-hour limit on an attempt to deliver or retry a job still applies. Never grant a retry or treat a receipt as permission to send. A fresh explicit send is a new operation. Show another waiting job accurately and leave it alone. Unknown, uncommitted, inconsistent or unavailable evidence gives no permission to replace a previous attempt.
+**FR-05.** After linking yesterday's job, I can use **Check review status** to recover its original receipt and find out whether there is room for a different listing. A matching committed record remains evidence of what happened while its assigned observation exists, also when the clock now stands before the save. The 24-hour limit on an attempt to deliver or retry a job still applies. A saved send never gets a retry, and its receipt is not permission to send. A fresh explicit send is a new operation. Show another waiting job accurately and leave it alone.
+
+**FR-06.** When a send left no answer, **Check review status** settles it at any age, also when Kareero has no record of it. The desktop first records that the send was not saved, so that a late copy is refused, and only then says so. An attempt older than 24 hours gets no Retry on the page, although the answer carries a retry number. Inconsistent or unavailable evidence gives no permission to replace a previous attempt. [The contract](contracts/settle-an-unconfirmed-send.md) states each state.
 
 ## Open the selected posting's assessment
 
