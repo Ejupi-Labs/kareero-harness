@@ -5,6 +5,7 @@ from pathlib import Path
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "check.yml"
+PARTS_SPECIFICATION = WORKFLOW.parents[2] / "specs" / "start-one-part-of-checks" / "spec.md"
 # The job every other job waits for. It belongs to no part and runs only for a push to main.
 FIRST = "already-checked"
 PARTS = {
@@ -62,6 +63,11 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
     def test_every_job_belongs_to_one_part(self):
         self.assertEqual(sorted(self.jobs), sorted([FIRST, *(name for names in PARTS.values() for name in names)]))
 
+    def test_the_table_of_parts_names_the_jobs_of_each_part(self):
+        rows = re.findall(r"(?m)^\| `(\w+)` \| (.*) \|$", PARTS_SPECIFICATION.read_text(encoding="utf-8"))
+        self.assertEqual({part: sorted(re.findall(r"`([\w-]+)`", names)) for part, names in rows},
+                         {part: sorted(names) for part, names in PARTS.items()})
+
     def test_a_manual_start_runs_the_chosen_part(self):
         for part, names in PARTS.items():
             with self.subTest(part=part):
@@ -106,7 +112,9 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
         shared = (WORKFLOW.parents[2] / "tools" / "install_packages.sh").read_text(encoding="utf-8")
         for text in (shared, self.jobs["retained-cv-tests"]):
             for option in ("timeout --kill-after=30s 5m apt-get", "Acquire::Retries=1", "Acquire::http::Timeout=30",
-                           "Acquire::https::Timeout=30", "APT::Update::Error-Mode=any"):
+                           "Acquire::https::Timeout=30", "APT::Update::Error-Mode=any",
+                           "Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::SourceParts=-",
+                           'apt-get "${ubuntu[@]}" -o Acquire::Retries=1', 'sudo apt-get "${ubuntu[@]}" install '):
                 self.assertIn(option, text)
 
     def test_only_a_plain_no_leaves_the_retained_cv_tests_out(self):
@@ -167,7 +175,9 @@ class ChooseAPartOfTheChecks(unittest.TestCase):
 
     def test_no_windows_check_is_switched_off_or_allowed_to_fail(self):
         self.assertNotIn("continue-on-error", self.workflow)
-        for name in sorted(PARTS["windows"]):
+        windows = {name for name, block in self.jobs.items() if re.search(r"(?m)^    runs-on: windows-", block)}
+        self.assertEqual(windows, PARTS["windows"])
+        for name in sorted(windows):
             with self.subTest(job=name):
                 self.assertNotRegex(self.jobs[name], r"(?m)^(?:      - |        )if:")
 
