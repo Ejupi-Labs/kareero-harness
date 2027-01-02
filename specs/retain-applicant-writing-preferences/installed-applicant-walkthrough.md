@@ -52,6 +52,12 @@ The installed profile reached the empty writing state with both a new applicant 
 - Preserve both ordinary installed routes and their result on the same package. An independent manual [company draft visit](../prepare-an-open-application/contracts/return-to-my-drafts-at-the-right-company.md) can still exercise its separate synthetic account after a cleanly retired, bounded writing-form refusal. Only permit continuation for two validated receipts with matching package, source and tree, successful service and account retirement on both sides, and each route either passed or stopped at that writing form. The job must still report the unpassed writing result. A missing or ambiguous receipt, carrier failure, failed cleanup, uncertain enrollment or unrelated failure stops the sequence. Keep every other run unchanged. Verify positive, partial, substituted and unclean results and preserve the original failure status. No writing state is shared between accounts.
 - Inspect the running form at the supported size, compact and enlarged text, retaining the instruction, language choices, label associations and later confirmation. An installed control pass is separate from painted and spoken acceptance.
 
+## When a window closes with an error
+
+Each route closes its windows normally and requires exit status zero. When a close ends with an error, the route's result also records the exit status of that process, a negative number for a signal, or that the status could not be read. Every other result records none. The status changes no verdict: any status other than zero still fails the route.
+
+Verify with a synthetic process: a non-zero status, a signal and an unreadable status each fail the close and appear in the result, and a result is rejected when it holds a status beside another reason or holds any other value.
+
 ## Verify and retain the result
 
 | Checkpoint | Independent evidence |
