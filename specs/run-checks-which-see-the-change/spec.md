@@ -16,6 +16,12 @@ Every pull request built and opened one fixed earlier version of the application
 - The conditions about the repository of a pull request and about the chosen manual operation stay as they were.
 - Every other job of these two workflows runs for every pull request, as before.
 
+## Retained CV tests
+
+- The job `retained-cv-tests` of the Checks workflow runs the tests of `tests/retained-cv`. It checks out that folder and nothing else, so a test which reads another file of the repository fails there.
+- It runs when started by hand, and for a pull request or a push which changes that folder, its own job in `check.yml`, or the text of `check.yml` which stands before the jobs. A question which cannot be answered runs it.
+- It splits the tests over one process for each processor of the hosted computer. Each test runs in exactly one process, and the job fails unless the processes together started every discovered test once.
+
 ## Acceptance and verification
 
 | Criterion | Verification |
@@ -24,8 +30,14 @@ Every pull request built and opened one fixed earlier version of the application
 | A question which cannot be answered runs the job. | The same tests. |
 | The other jobs of the two workflows are unchanged. | `test_job_needed.py`, and the workflow comparison in `tests/hosted-desktop/check-windows-ordinary-launch.test.ps1`. |
 | A job which was not needed is shown as skipped. | A hosted run; not covered by local tests. |
+| The retained CV tests need no file outside their folder. | The hosted job, which checks out only that folder. |
+| Splitting runs every test once and reports a failing or vanished process. | `python3 -B -m unittest discover -s tools -p 'test_run_in_processes.py'`. Compare the number of tests with the earlier hosted run. |
 
 ## Limits
+
+A push is compared with the commit the branch held before it. A test broken by an earlier push whose run failed or was cancelled is not run again by a later push which leaves the folder alone. A pull request is compared as a whole.
+
+The retained CV tests also depend on the Python and the PDF readers of the hosted image. A change of the image alone does not start them.
 
 The Windows verification takes every file it uses from the fixed revision. A change in `tests/hosted-desktop/` runs it but does not change what it does. Only a change of the workflow does.
 

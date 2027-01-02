@@ -15,6 +15,7 @@ A work branch usually changes one area, while a manual start of the Checks workf
 | `interface` | `interface-tests-linux`, `every-test-is-run` |
 | `others` | `linux-installed-applicant`, `script-tests`, `retained-cv-tests`, `ordinary-saved-pages-arm64` |
 
+- A job which is not needed for a change is left out of a pull request or a push, as [this rule](../run-checks-which-see-the-change/spec.md) says. A manual start is not narrowed by it.
 - When the account parts are not asked for, their closing job is skipped. When they are, it still always runs and fails unless every part succeeded.
 - A newer manual start of the same branch and part cancels the older one. Pull request and push runs are neither cancelled nor queued by this rule.
 - The native Linux work runs as three jobs on separate hosted machines. `linux-lint` runs the lints, and the format check of the PDF crate. `linux-native` keeps the native tests together with the steps that use their build: the packet sender tests, the distribution tests and the browser registrations. `linux-saved-criteria-count` fetches the locked dependencies and runs the count with its earlier condition, step limit and isolated service. Each job has a 60 minute limit.
