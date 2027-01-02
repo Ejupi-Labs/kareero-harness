@@ -36,8 +36,6 @@ def proof(repository, runs):
     _, base, head = commits
     if git("rev-parse", "HEAD^{tree}") != git("rev-parse", f"{head}^{{tree}}"):
         return False, "The merge has another tree than its second parent."
-    if git("merge-base", base, head) != [base]:
-        return False, "The second parent does not contain the first one."
     ended = [run for run in runs(head)
              if run["head_sha"] == head and run["event"] == "pull_request" and run["status"] == "completed"
              and run["path"] == WORKFLOW and run["head_repository"]["full_name"] == repository]
@@ -46,6 +44,10 @@ def proof(repository, runs):
     newest = max(ended, key=lambda run: run["id"])
     if newest["conclusion"] != "success":
         return False, f"The newest pull request run for {head} did not succeed."
+    # The run tested the branch joined with the main branch of its own moment.
+    then = git("rev-list", "-1", "--first-parent", f"--before={newest['created_at']}", base)
+    if not then or git("merge-tree", "--write-tree", then[0], head) != git("rev-parse", "HEAD^{tree}"):
+        return False, f"The pull request run for {head} tested another tree."
     return True, f"Commit {head} proved this tree in {newest['html_url']}."
 
 

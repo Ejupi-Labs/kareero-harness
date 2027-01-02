@@ -21,6 +21,7 @@ class AlreadyChecked(unittest.TestCase):
         previous = os.getcwd()
         self.addCleanup(os.chdir, previous)
         os.chdir(folder.name)
+        self.minute = 0
         self.git("init", "-q", "-b", "main")
         self.base = self.change("base")
         self.git("checkout", "-qb", "work")
@@ -29,11 +30,14 @@ class AlreadyChecked(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
-                              capture_output=True, check=True, text=True).stdout.strip()
+                              capture_output=True, check=True, text=True,
+                              env=os.environ | {"GIT_COMMITTER_DATE": f"2000-01-01T00:{self.minute:02}:00Z"}
+                              ).stdout.strip()
 
     def change(self, name):
         Path(name).write_text(name, encoding="utf-8")
         self.git("add", "--all")
+        self.minute += 1
         self.git("commit", "-qm", name)
         return self.git("rev-parse", "HEAD")
 
@@ -41,7 +45,7 @@ class AlreadyChecked(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "merge", "work")
 
     def run_of(self, **changes):
-        return {"id": 1, "head_sha": self.head, "event": "pull_request", "status": "completed",
+        return {"id": 1, "created_at": "2000-01-01T00:30:00Z", "head_sha": self.head, "event": "pull_request", "status": "completed",
                 "conclusion": "success", "path": checked.WORKFLOW, "html_url": "https://example.invalid/run/1",
                 "head_repository": {"full_name": REPOSITORY}} | changes
 
@@ -76,12 +80,27 @@ class AlreadyChecked(unittest.TestCase):
         self.merge()  # The tree holds what the head never had.
         self.assertFalse(self.ask(self.run_of())[0])
 
-    def test_a_head_which_lacks_the_base_is_not_checked_even_with_the_same_tree(self):
-        tree = self.git("rev-parse", f"{self.head}^{{tree}}")
-        other = self.change("other")
-        merged = self.git("commit-tree", tree, "-p", other, "-p", self.head, "-m", "merge")
-        self.git("reset", "-q", "--hard", merged)
-        self.assertFalse(self.ask(self.run_of())[0])
+    def test_a_head_which_holds_what_main_gained_by_other_commits_is_checked(self):
+        # Main gains the same file by a commit of its own, as a merge commit of an earlier branch does.
+        self.change("shared")
+        self.git("checkout", "-q", "work")
+        self.head = self.change("shared")
+        self.git("checkout", "-q", "main")
+        self.merge()
+        self.assertTrue(self.ask(self.run_of())[0])
+
+    def test_a_run_which_tested_another_tree_proves_nothing(self):
+        # Main held a file when the run started which it had lost again at the merge.
+        self.change("withdrawn")
+        during = f"2000-01-01T00:{self.minute:02}:30Z"
+        Path("withdrawn").unlink()
+        self.change("later")
+        Path("later").unlink()
+        self.git("add", "--all")
+        self.git("commit", "-qm", "gone")
+        self.merge()
+        self.assertFalse(self.ask(self.run_of(created_at=during))[0])
+        self.assertTrue(self.ask(self.run_of())[0])
 
     def test_a_question_which_cannot_be_answered_runs_the_checks(self):
         self.merge()
