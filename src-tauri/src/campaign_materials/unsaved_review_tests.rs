@@ -2,7 +2,7 @@
 //! rest of its row stays.
 use super::*;
 
-type Row = (
+pub(super) type Row = (
     String,
     String,
     String,
@@ -50,7 +50,7 @@ fn rows(root: &Path) -> Vec<Row> {
     .unwrap()
 }
 
-fn row(root: &Path, operation: &Operation) -> Row {
+pub(super) fn row(root: &Path, operation: &Operation) -> Row {
     let id = operation.operation_id.to_string();
     rows(root).into_iter().find(|row| row.0 == id).unwrap()
 }
@@ -71,7 +71,7 @@ fn assert_emptied(root: &Path, before: &Row) {
 }
 
 /// An earlier version kept every such file: put them back.
-fn restore_files(root: &Path, kept: &[Row]) {
+pub(super) fn restore_files(root: &Path, kept: &[Row]) {
     let db = rusqlite::Connection::open(root.join(crate::campaign_materials::FILE)).unwrap();
     for row in kept {
         db.execute(

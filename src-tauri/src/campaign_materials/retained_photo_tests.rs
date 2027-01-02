@@ -111,6 +111,23 @@ fn use_stage(stage: &Value, mode: &str) -> Value {
     json!({"kind":"use","token":stage["token"],"mode":mode,"crop":{"x":7,"y":13,"side":72}})
 }
 
+/// A review from before a photo change saves nothing: its file has left the
+/// store, and with that file put back it is still not current.
+fn assert_saves_nothing(
+    reviews: &Reviews,
+    root: &Path,
+    goal_id: Uuid,
+    operation: &Operation,
+    before: unsaved_reviews::Row,
+) {
+    let request = save_request(goal_id, operation);
+    let answer = apply(reviews, root, &request).unwrap();
+    assert_eq!(state(&answer), "file_not_kept");
+    assert!(answer.document.is_none());
+    unsaved_reviews::restore_files(root, &[before]);
+    assert!(apply(reviews, root, &request).is_err());
+}
+
 #[test]
 fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
     tauri::async_runtime::block_on(async {
@@ -146,6 +163,7 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
         );
         assert_eq!(fs::read(&materials).unwrap(), original);
         let old = editor.review(&empty).unwrap();
+        let before = unsaved_reviews::row(root, &old.operation);
         let stage = editor.choose(&empty).unwrap();
         let request = Uuid::new_v4();
         let cropped = editor
@@ -155,8 +173,9 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
         assert_eq!(cropped["photo"]["crop"], json!({"x":7,"y":13,"side":72}));
         assert_eq!(editor.check(&empty, request).unwrap(), cropped);
         assert!(editor.check(&cropped, request).is_err());
-        assert!(apply(&reviews, root, &save_request(goal_id, &old.operation)).is_err());
+        assert_saves_nothing(&reviews, root, goal_id, &old.operation, before);
         let crop_review = editor.review(&cropped).unwrap();
+        let before = unsaved_reviews::row(root, &crop_review.operation);
         let frame = editor
             .send(json!({"kind":"stage","source":"edit","generation":cropped["generation"]}))
             .unwrap();
@@ -165,14 +184,7 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
             .unwrap();
         assert_eq!(fit["photo"]["assetId"], cropped["photo"]["assetId"]);
         assert_eq!(fit["photo"]["crop"], cropped["photo"]["crop"]);
-        assert!(
-            apply(
-                &reviews,
-                root,
-                &save_request(goal_id, &crop_review.operation)
-            )
-            .is_err()
-        );
+        assert_saves_nothing(&reviews, root, goal_id, &crop_review.operation, before);
         let cold = Reviews::default();
         let reopened = Editor {
             reviews: &cold,
@@ -182,6 +194,7 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
         };
         assert_eq!(reopened.open(), fit);
         let prior = reopened.review(&fit).unwrap();
+        let before = unsaved_reviews::row(root, &prior.operation);
         let off = reopened
             .change(&fit, Uuid::new_v4(), json!({"kind":"remove"}))
             .unwrap();
@@ -198,8 +211,9 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
             .unwrap();
         assert_eq!(restored["photo"], fit["photo"]);
         assert_ne!(restored["generation"], fit["generation"]);
-        assert!(apply(&cold, root, &save_request(goal_id, &prior.operation)).is_err());
+        assert_saves_nothing(&cold, root, goal_id, &prior.operation, before);
         let prior = reopened.review(&restored).unwrap();
+        let before = unsaved_reviews::row(root, &prior.operation);
         let same_stage = reopened.choose(&restored).unwrap();
         let same = reopened
             .change(&restored, Uuid::new_v4(), use_stage(&same_stage, "fit"))
@@ -207,7 +221,7 @@ fn crop_memory_undo_and_identical_recapture_require_their_own_current_review() {
         assert_ne!(restored["photo"]["assetId"], same["photo"]["assetId"]);
         assert_ne!(restored["generation"], same["generation"]);
         assert_eq!(restored["contentDigest"], same["contentDigest"]);
-        assert!(apply(&cold, root, &save_request(goal_id, &prior.operation)).is_err());
+        assert_saves_nothing(&cold, root, goal_id, &prior.operation, before);
         assert_eq!(file_count(root), 0);
     });
 }
