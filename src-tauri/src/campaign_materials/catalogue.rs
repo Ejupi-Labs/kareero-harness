@@ -83,7 +83,7 @@ mod mixed;
 mod unreadable;
 use unreadable::UnreadableReason;
 #[cfg(test)]
-pub(in crate::campaign_materials) use unreadable::forget_known_fields;
+pub(in crate::campaign_materials) use unreadable::{forget_contact_fields, forget_known_fields};
 
 struct Snapshot {
     goal: Uuid,

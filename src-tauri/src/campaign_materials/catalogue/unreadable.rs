@@ -106,14 +106,39 @@ fn parsed(record: Option<Vec<u8>>) -> Option<Value> {
 fn has_other_field(record: &Value, known: &[&str]) -> bool {
     #[cfg(test)]
     let known = if NO_KNOWN_FIELDS.get() { &[] } else { known };
-    record
-        .as_object()
-        .is_some_and(|fields| fields.keys().any(|key| !known.contains(&key.as_str())))
+    record.as_object().is_some_and(|fields| {
+        fields.keys().any(|key| {
+            #[cfg(test)]
+            if WITHOUT_CONTACT_DETAILS.get() && key.starts_with("contactDetails") {
+                return true;
+            }
+            !known.contains(&key.as_str())
+        })
+    })
 }
 
 #[cfg(test)]
 thread_local! {
     static NO_KNOWN_FIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static WITHOUT_CONTACT_DETAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Judges a record as a version did which had no contact details, on this
+/// thread while the returned value lives.
+#[cfg(test)]
+pub(in crate::campaign_materials) fn forget_contact_fields() -> impl Drop {
+    struct Remember;
+    impl Drop for Remember {
+        fn drop(&mut self) {
+            WITHOUT_CONTACT_DETAILS.set(false);
+        }
+    }
+    WITHOUT_CONTACT_DETAILS.set(true);
+    Remember
 }
 
 /// Treats every field as unknown on this thread while the returned value lives.

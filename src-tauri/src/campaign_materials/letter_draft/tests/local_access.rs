@@ -749,3 +749,93 @@ fn a_personal_letter_which_fits_only_without_its_details_is_refused_before_anyth
         "KAREERO_ACCOUNT_CHECK a_personal_letter_which_fits_only_without_its_details_is_refused_before_anything_is_kept"
     );
 }
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_new_personal_letter_takes_the_saved_details_and_none_which_cannot_be_read() {
+    use crate::contact_details::{self, DocumentDetails, SaveInput, Stored, TypedDetails};
+
+    let applicant = owner::initialized();
+    let (config, root) = (&applicant.config, &applicant.root);
+    let fixture = tauri::async_runtime::block_on(letter_fixture(root, false));
+    owner::save_short(&applicant);
+    let keep = |name: &str| {
+        let replaces = match contact_details::read(root) {
+            Stored::Saved { record } => Some(record.revision),
+            _ => None,
+        };
+        let details = TypedDetails {
+            name: name.into(),
+            email: "zoe@example.invalid".into(),
+            phone: String::new(),
+            place: String::new(),
+            lines: Vec::new(),
+        };
+        contact_details::save(
+            root,
+            &SaveInput {
+                request_id: Uuid::new_v4().to_string(),
+                replaces,
+                details,
+            },
+        )
+        .unwrap();
+        let Stored::Saved { record } = contact_details::read(root) else {
+            panic!("the details were not saved");
+        };
+        DocumentDetails::of(&record.details).unwrap()
+    };
+    let count = || {
+        rusqlite::Connection::open(root.join(crate::campaign_materials::FILE))
+            .unwrap()
+            .query_row("SELECT count(*) FROM material_reviews", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let application = || {
+        let mut application = fixture.request.clone();
+        application.operation_id = Some(Uuid::new_v4());
+        application.language = "it".into();
+        let intent = prepared_letter::expected(config, root, &application)
+            .unwrap()
+            .intent;
+        (application, intent)
+    };
+    let prepare = |application: &_, intent: &_| {
+        prepared_letter::prepare(&Reviews::default(), config, root, application, intent)
+    };
+
+    let (first, intent) = application();
+    let saved = keep("Zoë Placeholder-Åkesson");
+    let review = prepare(&first, &intent).unwrap();
+    assert!(review.draft.contact_details == Some(saved));
+    let snapshot = json!(review);
+
+    // A repeated preparation keeps what it was made with, and reads nothing.
+    keep("Noa Example");
+    assert!(json!(prepare(&first, &intent).unwrap()) == snapshot);
+    let (second, second_intent) = application();
+    std::fs::write(root.join("contact-details.json"), "{").unwrap();
+    assert!(json!(prepare(&first, &intent).unwrap()) == snapshot);
+
+    // A new letter is not prepared without details which cannot be read.
+    let before = count();
+    assert_eq!(
+        prepared_letter::expected(config, root, &second).map(drop),
+        Err(Error::ContactDetailsUnreadable)
+    );
+    assert_eq!(
+        prepare(&second, &second_intent).map(drop),
+        Err(Error::ContactDetailsUnreadable)
+    );
+    assert_eq!(count(), before);
+    assert!(
+        prepared_letter::recover(config, root, &second, &second_intent)
+            .unwrap()
+            .is_none()
+    );
+    eprintln!(
+        "KAREERO_ACCOUNT_CHECK a_new_personal_letter_takes_the_saved_details_and_none_which_cannot_be_read"
+    );
+}
