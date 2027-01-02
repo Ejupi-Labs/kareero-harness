@@ -41,7 +41,8 @@ class FirefoxRegistration(unittest.TestCase):
                               capture_output=True, timeout=10)
 
     def install(self):
-        return self.cli("install", "--browser", "firefox", "--host", str(self.fixture))
+        return self.cli("install", "--browser", "firefox", "--host", str(self.fixture),
+                        "--system-root", str(self.home / "no-system"))
 
     def test_explicit_pair_uses_only_the_paired_addon_and_normal_mozilla_path(self):
         self.assertFalse(self.manifest.exists())
@@ -131,7 +132,7 @@ runpy.run_path(tool, run_name='__main__')
             args = [sys.executable, "-c", wrapper, str(TOOL), str(self.manifest.parent),
                     str(trace), "yes" if park else "no", action, "--browser", "firefox"]
             if action == "install":
-                args.extend(["--host", str(self.fixture)])
+                args.extend(["--host", str(self.fixture), "--system-root", str(self.home / "no-system")])
             child = subprocess.Popen(args, env={**self.env, "XDG_DATA_HOME": str(root)}, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             def cleanup():

@@ -193,6 +193,7 @@ tests/browser-pairing/test_distribution_pairing.py::The installed manager target
 tests/browser-pairing/test_firefox_registration.py::Linux desktop registration
 tests/browser-pairing/test_private_folders.py::Linux desktop registration
 tests/browser-pairing/test_receiver_renewal.py::Linux desktop registration
+tests/browser-pairing/test_sandboxed_browsers.py::Linux desktop registration
 tests/desktop-distribution/test_applicant_assessment_check.py::The comparison runs on the hosted Linux computer.
 tests/desktop-distribution/test_installed_applicant_window.py::the installed owner uses Linux adoption
 tests/desktop-distribution/test_installed_campaign_cv_records.py::The installed observer uses native Linux witnesses.

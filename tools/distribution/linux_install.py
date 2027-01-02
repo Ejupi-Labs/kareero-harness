@@ -19,7 +19,8 @@ import uuid
 sys.dont_write_bytecode = True
 from pair_listing_browser import (BROWSERS, RegistrationError, absolute, configuration, ensure_directory,
                                   flush_directory, inspect_pairing, linked_folder, paths_for, read_file, read_record,
-                                  recorded_paths, refuse_linked_folders, renew, shared_directory, write_new)
+                                  paired_sandbox_words, recorded_paths, refuse_linked_folders, renew, sandboxed_browser,
+                                  say, shared_directory, write_new)
 
 SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
@@ -382,7 +383,14 @@ def install(root, here, old, bin_dir, apps):
         activate(root, new, old["active"] if old else None)
 
 
-def pairing_commands(record, manager):
+def knows(manager, option):
+    """Whether this manager, which may be of an earlier release, has the option."""
+    with contextlib.suppress(OSError):
+        return option.encode() in manager.read_bytes()
+    return False
+
+
+def pairing_commands(record, manager, system):
     """The commands which pair the recorded browser again from any terminal, or
     None when they cannot reach its registration."""
     browser = record["browser"]
@@ -404,20 +412,12 @@ def pairing_commands(record, manager):
             settings["CHROME_CONFIG_HOME"] = str(folder)
     run = " ".join([*(f"{name}={shlex.quote(value)}" for name, value in settings.items() if value),
                     shlex.quote(str(manager))])
+    found = sandboxed_browser(browser, system)
+    if found and found["only"] and knows(manager, "--not-sandboxed"):
+        origin += " --not-sandboxed"
+    if system != Path("/"):
+        origin += " --system-root " + shlex.quote(str(system))
     return [f"{run} unpair --browser {browser}", f"{run} pair --browser {browser}{origin}"]
-
-
-def say(*lines):
-    """Write to standard error. One which is closed, full or no longer read
-    changes neither the exit code nor the JSON of the installation."""
-    # Without a standard error, print would write into the JSON.
-    if sys.stderr is None:
-        return
-    data = "".join(line + "\n" for line in lines).encode(sys.stderr.encoding, "backslashreplace")
-    # Nothing stays in a buffer of Python, which would fail again at the exit.
-    with contextlib.suppress(OSError):
-        while data:
-            data = data[os.write(sys.stderr.fileno(), data):]
 
 
 def refuse_data_folder(app):
@@ -432,9 +432,10 @@ def refuse_data_folder(app):
                          "which makes the folder private again.")
 
 
-def renew_or_report_pairing(app, receiver, manager, *, change):
+def renew_or_report_pairing(app, receiver, manager, *, change, system=Path("/")):
     """Give a paired browser the receiver of the active release, or say what the
-    person can do. Without change, only say it."""
+    person can do. Without change, only say it. True when it advised pairing
+    again."""
     record_path = app / "listing-host-install.json"
     name, browsers, commands = "Your browser", tuple(BROWSERS), None
     try:
@@ -442,7 +443,7 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         if record is None:
             return
         name, browsers = record["browser"].capitalize(), (record["browser"],)
-        commands = pairing_commands(record, manager)
+        commands = pairing_commands(record, manager, system)
         if not change:
             pairing, _, right = inspect_pairing(app, record, receiver)
             if not right:
@@ -479,16 +480,33 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         say(f"{name} does not use this release of Kareero yet. Until you pair it again, sending a listing can fail "
             "or show faults of another release. Kareero itself is ready to use.",
             f"Reason: {error}", advice, *("  " + command for command in commands))
+        return True
+
+
+def report_sandboxed_browser(app, system, *, pairing_kept):
+    """Tell a person who is paired when the browser is only there in a sandbox.
+    Writes no file."""
+    # No fault here may undo or hide the installation.
+    with contextlib.suppress(Exception):
+        record = read_record(app / "listing-host-install.json")
+        if record:
+            words = paired_sandbox_words(record["browser"], system, pairing_kept=pairing_kept)
+            if words:
+                say(*words)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     task = parser.add_subparsers(dest="action", required=True)
-    for name in ("install", "status", "rollback"):
-        task.add_parser(name)
+    releases = [task.add_parser(name) for name in ("install", "status", "rollback")]
     pair = task.add_parser("pair")
     pair.add_argument("--browser", choices=BROWSERS, required=True)
     pair.add_argument("--extension-origin", help="Exact installed Chrome, Chromium or Edge extension origin")
+    pair.add_argument("--not-sandboxed", action="store_true",
+                      help="Pair although only a Snap or a Flatpak was found: you use another copy of this browser")
+    # Only the tests use this: where to look for installed browsers instead of /.
+    for command in (*releases, pair):
+        command.add_argument("--system-root", default=Path("/"), type=absolute, help=argparse.SUPPRESS)
     unpair = task.add_parser("unpair")
     unpair.add_argument("--browser", choices=BROWSERS, required=True)
     args = parser.parse_args()
@@ -542,10 +560,18 @@ def main():
                 command.extend(["--host", str(payload / "kareero-listing-host")])
                 if args.extension_origin is not None:
                     command.extend(["--extension-origin", args.extension_origin])
-            subprocess.run(command, check=True)
+                if args.not_sandboxed:
+                    command.append("--not-sandboxed")
+                if args.system_root != Path("/"):
+                    command.extend(["--system-root", str(args.system_root)])
+            # The tool has said why it refused. Python's words about it would come last.
+            if subprocess.run(command).returncode:
+                sys.exit(1)
         else:
-            renew_or_report_pairing(root.parent / "com.ejupilabs.kareero", payload / "kareero-listing-host",
-                                    bin_dir / "kareero-distribution", change=args.action != "status")
+            app = root.parent / "com.ejupilabs.kareero"
+            advised = renew_or_report_pairing(app, payload / "kareero-listing-host", bin_dir / "kareero-distribution",
+                                              change=args.action != "status", system=args.system_root)
+            report_sandboxed_browser(app, args.system_root, pairing_kept=not advised)
         print(json.dumps({"revision": active["active"]["revision"], "previous": active["previous"],
                           "desktop": str(bin_dir / "kareero"), "cli": str(bin_dir / "kareero-cli"),
                           "menu": str(apps / "com.ejupilabs.kareero.desktop"),

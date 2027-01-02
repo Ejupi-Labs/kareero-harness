@@ -52,7 +52,8 @@ class ReceiverRenewal(unittest.TestCase):
         home = self.root / name
         home.mkdir(mode=0o700)
         origin = [] if browser == "firefox" else ["--extension-origin", ORIGIN]
-        done = self.cli(home, "install", "--browser", browser, "--host", str(self.old), *origin, **settings)
+        done = self.cli(home, "install", "--browser", browser, "--host", str(self.old), *origin,
+                        "--system-root", str(self.root / "no-system"), **settings)
         self.assertEqual(done.returncode, 0, "pairing the fixture failed")
         self.home, self.browser = home, browser
         self.app = home / "data" / "com.ejupilabs.kareero"
@@ -344,7 +345,8 @@ class ReceiverRenewal(unittest.TestCase):
             with self.subTest(key=key, value=type(value).__name__):
                 self.record.write_bytes(self.tool.json_bytes({**json.loads(intact), key: value}))
                 self.refused("Invalid installation identity")
-                for action in (["install", "--host", str(self.old), "--extension-origin", ORIGIN], ["uninstall"]):
+                for action in (["install", "--host", str(self.old), "--extension-origin", ORIGIN,
+                                "--system-root", str(self.root / "no-system")], ["uninstall"]):
                     done = self.cli(self.home, *action, "--browser", "chrome")
                     self.assertEqual(done.returncode, 1)
                     self.assertTrue(done.stderr.strip() == "Invalid installation identity.", "another refusal")

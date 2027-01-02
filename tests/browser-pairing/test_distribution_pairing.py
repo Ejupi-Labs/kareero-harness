@@ -77,7 +77,9 @@ class InstalledBrowserPairing(unittest.TestCase):
                 self.assertEqual(out.returncode == 0, success, out.stderr.decode(errors="replace"))
                 return out.stdout
 
-            run([sys.executable, "-B", manager, "install"])
+            # So that the browsers of this computer do not count.
+            no_browsers = ["--system-root", str(scratch / "no-system")]
+            run([sys.executable, "-B", manager, "install", *no_browsers])
             installed = home / ".local/bin/kareero-distribution"
             app = Path(env["XDG_DATA_HOME"]) / "com.ejupilabs.kareero"
             app.mkdir(mode=0o700, exist_ok=True)
@@ -95,7 +97,7 @@ class InstalledBrowserPairing(unittest.TestCase):
                 with self.subTest(browser=browser):
                     manifest = directory / (HOST + ".json")
                     self.assertFalse(manifest.exists())
-                    pair = [sys.executable, "-B", installed, "pair", "--browser", browser]
+                    pair = [sys.executable, "-B", installed, "pair", "--browser", browser, *no_browsers]
                     origin = ["--extension-origin", ORIGIN]
                     mozilla = browser == "firefox"
                     run(pair + (origin if mozilla else []), success=False)
@@ -207,8 +209,13 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                   else home / config / "google-chrome/NativeMessagingHosts")
         self.manifest = folder / (HOST + ".json")
 
+    def no_browsers(self):
+        """So that the browsers of this computer do not count."""
+        return ["--system-root", str(self.home / "system")]
+
     def run_manager(self, program, *args):
-        done = subprocess.run([sys.executable, "-B", program, *args], env=self.env,
+        looked = [] if args[0] == "unpair" else self.no_browsers()
+        done = subprocess.run([sys.executable, "-B", program, *args, *looked], env=self.env,
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, "the manager failed")
         self.assertNotIn("Traceback", done.stderr)
@@ -314,6 +321,48 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                 self.has_receiver_of(self.current)
                 self.still_confirmed()
                 self.assertEqual(self.manage("status"), "")
+
+    def sandboxed_only(self, browser):
+        """Install this browser in the invented system as a Snap or a Flatpak only."""
+        kind, name = (("snap", "firefox") if browser == "firefox" else ("var/lib/flatpak/app", "com.google.Chrome"))
+        (self.home / "system" / kind / name / "current").mkdir(parents=True)
+        # Without the commands of this computer.
+        self.env["PATH"] = str(self.home / "no commands")
+
+    def test_a_paired_browser_which_is_only_in_a_sandbox_is_named_and_nothing_changes(self):
+        for browser, kind, advice in (("chrome", "Flatpak", "Unpair the paired Chrome first, with --browser chrome."),
+                                      ("firefox", "Snap", "You do not need to pair again.")):
+            with self.subTest(browser=browser):
+                self.start(browser)
+                self.install(self.current)
+                written = self.pairing_files()
+                self.sandboxed_only(browser)
+                told = (f"The only {browser.capitalize()} found on this computer is a {kind},",
+                        "Listings from it may never arrive.", advice, "nothing has to change.")
+                for words in (self.install(self.current), self.manage("status")):
+                    self.assertTrue(all(part in words for part in told), "the package was not named")
+                self.assertTrue(self.pairing_files() == written, "a file was written")
+                self.assertTrue(all(part in self.manage("rollback") for part in told), "rollback was silent")
+
+    def test_the_commands_for_a_sandboxed_browser_work_and_a_refusal_ends_with_its_advice(self):
+        self.start("firefox")
+        self.install(self.current)
+        self.sandboxed_only("firefox")
+        pair = [sys.executable, "-B", str(self.home / ".local/bin/kareero-distribution"), "pair",
+                "--browser", "firefox", *self.no_browsers()]
+        done = subprocess.run(pair, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertTrue(done.stderr.startswith("The existing pairing was not changed."), "another refusal")
+        self.assertTrue(done.stderr.endswith("run this command again with --not-sandboxed.\n"),
+                        "something follows the advice")
+        self.manage("pair", "--browser", "firefox", "--not-sandboxed")
+        self.manifest.unlink()
+        words = self.manage("status")
+        self.assertTrue("--not-sandboxed" in words, "the printed pair command would refuse")
+        self.assertFalse("You do not need to pair again." in words, "pairing was just advised")
+        self.paste(words)
+        self.has_receiver_of(self.current)
+        self.still_confirmed()
 
     def test_without_a_paired_browser_nothing_is_said_or_created(self):
         self.start(pair=False)
@@ -475,7 +524,7 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                     said = []
                     with private, patch.object(manager, "say", lambda *lines: said.extend(lines)), \
                             patch.dict(os.environ, self.env, clear=True), \
-                            patch.object(sys, "argv", ["linux_install.py", action]), \
+                            patch.object(sys, "argv", ["linux_install.py", action, *self.no_browsers()]), \
                             contextlib.redirect_stdout(io.StringIO()):
                         manager.main()
                     self.has_receiver_of(receiver)
@@ -510,8 +559,8 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         self.env["XDG_DATA_HOME"] = str(self.home / "moved data")
 
         def refused():
-            done = subprocess.run([sys.executable, "-B", str(self.current / "linux_install.py"), "install"],
-                                  env=self.env, capture_output=True, text=True, timeout=30)
+            done = subprocess.run([sys.executable, "-B", str(self.current / "linux_install.py"), "install",
+                                   *self.no_browsers()], env=self.env, capture_output=True, text=True, timeout=30)
             self.assertEqual((done.returncode, done.stdout), (1, ""))
             return done.stderr
 
@@ -574,7 +623,7 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                     self.start()
                     if not renewable:
                         self.manifest.unlink()
-                    command = [sys.executable, "-B", str(manager), "install"]
+                    command = [sys.executable, "-B", str(manager), "install", *self.no_browsers()]
                     read, write = os.pipe()
                     os.close(read)
                     with open("/dev/full", "wb") as full, open(write, "wb") as unread:

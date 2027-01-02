@@ -59,10 +59,14 @@ class PairingTests(unittest.TestCase):
             self.home / ".config/google-chrome/NativeMessagingHosts" / (HOST + ".json")
         )
 
+    def no_browsers(self):
+        """So that the browsers of this computer do not count."""
+        return ["--system-root", str(self.home / "no-system")]
+
     def command(self, action, browser="chrome", origin=ORIGIN, extra_env=None):
         args = [sys.executable, str(TOOL), action, "--browser", browser]
         if action == "install":
-            args += ["--extension-origin", origin, "--host", str(self.host)]
+            args += ["--extension-origin", origin, "--host", str(self.host), *self.no_browsers()]
         return subprocess.run(
             args, capture_output=True, env={**self.env, **(extra_env or {})}, timeout=10
         )
@@ -201,7 +205,7 @@ class PairingTests(unittest.TestCase):
                 capture_output=True, env=self.env, timeout=10,
             )
 
-        self.assertEqual(tool("install", "--host", str(self.host)).returncode, 0)
+        self.assertEqual(tool("install", "--host", str(self.host), *self.no_browsers()).returncode, 0)
         renumber_recorded_files(self.app / "listing-host-install.json")
         message = json.dumps(
             {
@@ -246,6 +250,7 @@ class PairingTests(unittest.TestCase):
             ORIGIN,
             "--host",
             str(self.host),
+            *self.no_browsers(),
         ]
         with (
             mock.patch.dict(os.environ, self.env, clear=True),

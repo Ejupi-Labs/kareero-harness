@@ -14,6 +14,7 @@ import platform
 import pwd
 import re
 import shlex
+import shutil
 import stat
 import struct
 import sys
@@ -28,6 +29,34 @@ BROWSERS = {
     "chromium": Path("chromium/NativeMessagingHosts"),
     "edge": Path("microsoft-edge/NativeMessagingHosts"),
     "firefox": Path(".mozilla/native-messaging-hosts"),
+}
+# A Snap or a Flatpak runs a browser in a sandbox, which does not look at this
+# registration or cannot start the receiver. One entry for each package: its name
+# there, and whether Kareero supports it.
+SANDBOXED_PACKAGES = {
+    ("chrome", "Flatpak"): ("com.google.Chrome", False),
+    ("chromium", "Snap"): ("chromium", False),
+    ("chromium", "Flatpak"): ("org.chromium.Chromium", False),
+    ("edge", "Flatpak"): ("com.microsoft.Edge", False),
+    ("firefox", "Snap"): ("firefox", False),
+    ("firefox", "Flatpak"): ("org.mozilla.firefox", False),
+}
+# The programs of an ordinary copy. A command of PATH is not enough: Ubuntu's only
+# starts the Snap.
+CHROMIUM_PROGRAMS = {
+    "chrome": ("opt/google/chrome/chrome",),
+    "chromium": ("usr/lib/chromium/chromium", "usr/lib64/chromium/chromium",
+                 "usr/lib64/chromium-browser/chromium-browser"),
+    "edge": ("opt/microsoft/msedge/msedge",),
+}
+FIREFOX_COMMANDS = ("firefox", "firefox-esr", "firefox-beta", "firefox-devedition", "firefox-nightly")
+# The oldest Firefox which the add-on accepts.
+OLDEST_FIREFOX = 153
+INSTALL_BROWSER = {
+    "chrome": "Install Google Chrome from https://www.google.com/chrome/ as a deb or rpm package, not the Flatpak.",
+    "edge": "Install Microsoft Edge from https://www.microsoft.com/edge as a deb or rpm package, not the Flatpak.",
+    "firefox": f"Install Firefox {OLDEST_FIREFOX} or newer as Mozilla's own package (deb or rpm), not the Snap "
+               "or the Flatpak, as https://support.mozilla.org/kb/install-firefox-linux explains.",
 }
 MODES = {"executable": 0o700, "pairing": 0o600, "manifest": 0o600}
 MAX_BINARY = 128 * 1024 * 1024
@@ -436,6 +465,166 @@ def parsed_record(path):
     return record
 
 
+def installed_package(kind, name, system):
+    if kind == "Snap":
+        places = [system / mounted / name for mounted in ("snap", "var/lib/snapd/snap")]
+    else:
+        data = os.getenv("XDG_DATA_HOME")
+        roots = (system / "var/lib/flatpak", Path(os.environ["HOME"], ".local/share/flatpak"),
+                 data and Path(data, "flatpak"), os.getenv("FLATPAK_USER_DIR"))
+        places = [Path(root, "app", name) for root in roots if root]
+    return any(os.path.lexists(place / "current") for place in places)
+
+
+def firefox_version(folder):
+    """The main version number of the Firefox in this folder, or None."""
+    with contextlib.suppress(OSError, UnicodeError):
+        found = re.search(r"^Milestone=([0-9]+)\.", (folder / "platform.ini").read_text(), re.MULTILINE)
+        if found:
+            return int(found[1])
+    return None
+
+
+def ordinary_copy(browser, system):
+    """The folder of a copy which is not in a sandbox, and the folder of a
+    Firefox which is too old for the add-on. Either can be None."""
+    if browser != "firefox":
+        programs = (system / name for name in CHROMIUM_PROGRAMS[browser])
+        return next((program.parent for program in programs if program.is_file()), None), None
+    folders = [library.parent for pattern in ("usr/lib*/firefox*/libxul.so", "opt/firefox*/libxul.so")
+               for library in sorted(system.glob(pattern))]
+    # Mozilla's archive can be anywhere. Its guide links the program into PATH.
+    for command in FIREFOX_COMMANDS:
+        program = shutil.which(command)
+        if program:
+            folder = Path(os.path.realpath(program)).parent
+            if (folder / "libxul.so").is_file():
+                folders.append(folder)
+    old = None
+    for folder in folders:
+        version = firefox_version(folder)
+        if version is None or version >= OLDEST_FIREFOX:
+            return folder, None
+        old = old or folder
+    return None, old
+
+
+def sandboxed_browser(browser, system):
+    """What is installed of a browser of which an unsupported Snap or Flatpak is
+    there, or None. "only" says that no copy which works was found."""
+    kinds, supported = [], False
+    for (named, kind), (package, works) in SANDBOXED_PACKAGES.items():
+        if named == browser and installed_package(kind, package, system):
+            if works:
+                supported = True
+            else:
+                kinds.append(kind)
+    if not kinds:
+        return None
+    folder, old = ordinary_copy(browser, system)
+    return {"kinds": kinds, "folder": folder, "old": old, "only": not (folder or supported)}
+
+
+def each_of(kinds):
+    return " and ".join("a " + kind for kind in kinds)
+
+
+def why_not_supported(name, found):
+    if found["old"]:
+        return (f"Kareero does not support {name} installed as {each_of(found['kinds'])} yet, and the {name} in "
+                f"{found['old']} is older than {OLDEST_FIREFOX}, which Kareero Listing Inbox needs.")
+    only = (f"The only {name} found on this computer is" if len(found["kinds"]) == 1
+            else f"The only copies of {name} found on this computer are")
+    return f"{only} {each_of(found['kinds'])}, and Kareero does not support browsers installed that way yet."
+
+
+def next_steps(browser, recorded, *, pairing=False, pairing_kept=True):
+    """What to do for a person who has no other copy of the browser. recorded is
+    the browser which is paired now, or None. pairing says that this is the
+    refusal of the pair command."""
+    # Chromium is nowhere offered outside a sandbox for every system, and
+    # Microsoft offers no Edge package for ARM64.
+    other = browser == "chromium" or (browser == "edge" and platform.machine() == "aarch64")
+    advised = "chrome" if other else browser
+    steps = []
+    firefox_stays = recorded == "firefox" == advised
+    if recorded and not firefox_stays:
+        steps.append(f"Unpair the paired {recorded.capitalize()} first, with --browser {recorded}.")
+    if other:
+        steps.append("Use Google Chrome instead.")
+    steps.append(INSTALL_BROWSER[advised])
+    if advised == "firefox":
+        again = " and run this command again" if pairing and not firefox_stays else ""
+        steps.append(f"Then add Kareero Listing Inbox to that Firefox{again}.")
+        if firefox_stays and pairing_kept:
+            steps.append("You do not need to pair again.")
+    else:
+        option = "--browser chrome and " if other else ""
+        steps.append(f"Then add the Kareero extension to it and pair it with {option}the ID shown there.")
+    return " ".join(steps)
+
+
+def another_copy(name, found):
+    version = f" {OLDEST_FIREFOX} or newer" if found["old"] else ""
+    return f"If you use another {name}{version}, which is neither a Snap nor a Flatpak,"
+
+
+def refused_words(browser, found, record_path):
+    """Why pairing this browser is refused, before anything is written."""
+    name, existing = browser.capitalize(), os.path.lexists(record_path)
+    recorded = None
+    with contextlib.suppress(OSError, ValueError):
+        record = read_record(record_path)
+        recorded = record and record["browser"]
+    start = "The existing pairing was not changed." if existing else "Nothing was paired."
+    return "\n".join([
+        f"{start} {why_not_supported(name, found)}",
+        next_steps(browser, recorded, pairing=True),
+        f"{another_copy(name, found)} run this command again with --not-sandboxed.",
+    ])
+
+
+def paired_words(browser, found):
+    """What to say after pairing."""
+    words = []
+    if found:
+        name, kinds = browser.capitalize(), found["kinds"]
+        if found["folder"]:
+            those = "that one" if len(kinds) == 1 else "those"
+            words.append(f"{name} in {found['folder']} is paired. This computer also has {name} as {each_of(kinds)}. "
+                         f"Kareero does not support {those} yet, so send listings from the {name} in "
+                         f"{found['folder']}.")
+        elif found["only"]:
+            those = " and the ".join(kinds)
+            words.append(f"Paired for the {name} you use outside a Snap or Flatpak. Kareero does not support the "
+                         f"{those} found on this computer yet.")
+    return [*words, "The connection is confirmed when a first listing arrives in the Browser inbox."]
+
+
+def paired_sandbox_words(browser, system, *, pairing_kept):
+    """What a person who is already paired has to know, or nothing."""
+    found = sandboxed_browser(browser, system)
+    if not found or not found["only"]:
+        return []
+    name = browser.capitalize()
+    return [f"{why_not_supported(name, found)} Listings from it may never arrive.",
+            next_steps(browser, browser, pairing_kept=pairing_kept),
+            f"{another_copy(name, found)} nothing has to change."]
+
+
+def say(*lines):
+    """Write to standard error. One which is closed, full or no longer read
+    changes neither the exit code nor the standard output."""
+    # Without a standard error, print would write into the standard output.
+    if sys.stderr is None:
+        return
+    data = "".join(line + "\n" for line in lines).encode(sys.stderr.encoding, "backslashreplace")
+    # Nothing stays in a buffer of Python, which would fail again at the exit.
+    with contextlib.suppress(OSError):
+        while data:
+            data = data[os.write(sys.stderr.fileno(), data):]
+
+
 def configuration(browser):
     """The folder below which this browser looks for its registrations."""
     home = absolute(os.environ["HOME"])
@@ -721,6 +910,10 @@ def main():
     pair.add_argument("--browser", choices=BROWSERS, required=True)
     pair.add_argument("--extension-origin", help="Exact installed Chrome, Chromium, or Edge extension origin")
     pair.add_argument("--host", required=True, type=absolute)
+    pair.add_argument("--not-sandboxed", action="store_true",
+                      help="Pair although only a Snap or a Flatpak was found: you use another copy of this browser")
+    # Only the tests use this: where to look for installed browsers instead of /.
+    pair.add_argument("--system-root", default=Path("/"), type=absolute, help=argparse.SUPPRESS)
     unpair = commands.add_parser("uninstall")
     unpair.add_argument("--browser", choices=BROWSERS, required=True)
     args = parser.parse_args()
@@ -750,6 +943,11 @@ def main():
     paths = paths_for(app, config, args.browser)
     if args.action == "uninstall" and not app.is_dir():
         raise RegistrationError("No matching managed installation was found.")
+    record_path = app / "listing-host-install.json"
+    if args.action == "install":
+        found = sandboxed_browser(args.browser, args.system_root)
+        if found and found["only"] and not args.not_sandboxed:
+            raise RegistrationError(refused_words(args.browser, found, record_path))
     ensure_directory(app)
     # The receiver reads only a data folder which no group can write to.
     if args.action == "install" and app.lstat().st_mode & 0o022:
@@ -757,7 +955,6 @@ def main():
             f"Kareero's own folder {app} can be changed by a group. Nothing was paired. "
             "Open Kareero once, which makes the folder private again, and run the command again."
         )
-    record_path = app / "listing-host-install.json"
     with contextlib.ExitStack() as stack:
         # Firefox discovers the same manifest from every XDG data root sharing
         # this home. Serialize that destination before the per-app transaction.
@@ -793,6 +990,7 @@ def main():
                     binary,
                 )
             )
+            say(*paired_words(args.browser, found))
         else:
             if record is None:
                 raise RegistrationError("No matching managed installation was found.")

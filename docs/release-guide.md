@@ -6,7 +6,7 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 
 | Platform | Start here |
 | --- | --- |
-| Linux | Use the archive for your architecture and the system WebKitGTK 4.1 and GTK3 libraries. Verify the archive checksum, extract it, then run `./linux_install.py install` as the user who will use Kareero. Start Kareero from the desktop application menu. [Linux installation and recovery](../tools/distribution/linux-install.txt) |
+| Linux | Use the archive for your architecture and the system WebKitGTK 4.1 and GTK3 libraries. Verify the archive checksum, extract it, then run `./linux_install.py install` as the user who will use Kareero. Start Kareero from the desktop application menu. To send listings from a browser, use one which is not a Snap or a Flatpak: Firefox 153 or newer, Google Chrome, Microsoft Edge or Chromium as a deb or rpm package, or Mozilla's Firefox archive. [Linux installation and recovery](../tools/distribution/linux-install.txt) |
 | Windows ARM64 | Install Microsoft Edge WebView2 Runtime, extract the complete ZIP and run the unsigned **Kareero Setup.exe** for your user. Open the installed **Kareero.exe**. [Windows installation and recovery](../tools/windows-installation.txt) |
 | macOS Apple Silicon | Use the app bundle when provided for that release, or build it with the macOS and Tauri prerequisites. Check the release notes for the signing and distribution terms of that bundle. [Platform and packaging](../README.md#platform-and-packaging) |
 

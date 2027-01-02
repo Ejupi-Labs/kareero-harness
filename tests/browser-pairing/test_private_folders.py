@@ -125,7 +125,8 @@ class PrivateFolderTests(unittest.TestCase):
         app.mkdir(parents=True)
         app.chmod(0o775)
         environment = {"HOME": str(self.root), "XDG_DATA_HOME": str(data)}
-        arguments = [str(TOOL), "install", "--browser", "firefox", "--host", str(self.root / "kareero-listing-host")]
+        arguments = [str(TOOL), "install", "--browser", "firefox", "--host", str(self.root / "kareero-listing-host"),
+                     "--system-root", str(self.root / "no-system")]
         with mock.patch.object(self.tool, "account_lists", lambda user, group: self.lists()):
             with mock.patch.dict(os.environ, environment), mock.patch.object(sys, "argv", arguments):
                 with self.assertRaisesRegex(self.tool.RegistrationError, "Open Kareero once"):
