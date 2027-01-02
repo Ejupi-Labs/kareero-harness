@@ -1,5 +1,10 @@
 //! Existing-only company projection in the original Direct saved-goal entry.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::applicant_enrollment_bootstrap::linux::{
+    Unconfirmed,
+    anchor::{StoppedFollow, with_original_company_writer, with_original_source_writer},
+};
 
 /// The exact directory lent only during a company-purpose native visit.
 #[cfg(target_os = "linux")]
@@ -179,6 +184,17 @@ pub(crate) enum FollowedCompanyShelf {
     Empty,
     #[cfg(target_os = "linux")]
     Available { companies: Vec<CompanySummary> },
+    #[cfg(target_os = "linux")]
+    SetUpAgain {
+        #[serde(rename = "newEntry")]
+        new_entry: bool,
+    },
+    #[cfg(target_os = "linux")]
+    UnfinishedFirstFollow,
+    #[cfg(target_os = "linux")]
+    UnfinishedSave,
+    #[cfg(target_os = "linux")]
+    Unusable,
 }
 
 #[cfg(target_os = "linux")]
@@ -270,9 +286,19 @@ pub(crate) async fn read_followed_companies_shelf<R: tauri::Runtime>(
             let issuer = entries
                 .company_issuer(&window, &caller, child)
                 .map_err(|_| stale())?;
-            entries
+            let shelf = entries
                 .release_company_shelf_for(&caller, child, issuer.as_ref(), pending)
-                .map_err(|_| stale())
+                .map_err(|_| stale())?;
+            if shelf != FollowedCompanyShelf::Unavailable {
+                return Ok(shelf);
+            }
+            // A list which cannot be read may be one whose first follow stopped.
+            Ok(window
+                .path()
+                .app_config_dir()
+                .ok()
+                .and_then(|config| entries.stopped_followed_companies(&config, &caller, child))
+                .unwrap_or(shelf))
         })
         .await
         .map_err(|_| stale())?
@@ -282,4 +308,125 @@ pub(crate) async fn read_followed_companies_shelf<R: tauri::Runtime>(
         let _ = (state, child);
         Err(FollowedCompanyShelfError::StaleParent)
     }
+}
+
+/// The person's one action on a list whose save stopped.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum StoppedAction {
+    SetUp,
+    Finish,
+}
+
+#[cfg(target_os = "linux")]
+impl Entries {
+    /// What the page may offer, or `None` when that cannot be established now
+    /// or there is nothing to offer. Nothing is written.
+    fn stopped_followed_companies(
+        &self,
+        config: &std::path::Path,
+        caller: &Caller,
+        child: Uuid,
+    ) -> Option<FollowedCompanyShelf> {
+        with_original_source_writer(config, &caller.profile, |writer| {
+            let selected = writer.selection();
+            let profile = writer.original_profile()?;
+            self.with_locked_entry(caller, child, |entry| {
+                if !Self::is_direct_company_child(entry) || entry.applicant != Some(selected) {
+                    return Err(Unavailable);
+                }
+                entry.goal.matches_profile(profile)
+            })
+            .map_err(|_| Unconfirmed)?;
+            writer.stopped_follow()
+        })
+        .ok()
+        .flatten()
+        .map(|found| match found {
+            StoppedFollow::SetUpAgain { new_entry } => {
+                FollowedCompanyShelf::SetUpAgain { new_entry }
+            }
+            StoppedFollow::FinishFirstFollow => FollowedCompanyShelf::UnfinishedFirstFollow,
+            StoppedFollow::FinishSave => FollowedCompanyShelf::UnfinishedSave,
+            StoppedFollow::Unusable => FollowedCompanyShelf::Unusable,
+        })
+    }
+
+    fn change_stopped_followed_companies(
+        &self,
+        config: &std::path::Path,
+        caller: &Caller,
+        child: Uuid,
+        action: StoppedAction,
+    ) -> Result<(), Unavailable> {
+        with_original_company_writer(config, &caller.profile, |writer| {
+            self.with_locked_entry(caller, child, |entry| {
+                let selected = writer.selection();
+                if !Self::is_direct_company_child(entry) || entry.applicant != Some(selected) {
+                    return Err(Unavailable);
+                }
+                entry
+                    .goal
+                    .matches_profile(writer.original_profile().map_err(|_| Unavailable)?)?;
+                let original = entry.goal.observe_continuity()?;
+                let current = || original.current();
+                match action {
+                    StoppedAction::SetUp => writer.set_up_followed_companies(&current),
+                    StoppedAction::Finish => writer.finish_followed_companies(&current),
+                }
+                .map_err(|_| Unavailable)
+            })
+            .map_err(|_| Unconfirmed)
+        })
+        .map_err(|_| Unavailable)
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn act_on_stopped_followed_companies<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    entries: Arc<Entries>,
+    child: Uuid,
+    action: StoppedAction,
+) -> Result<(), FollowedCompanyShelfError> {
+    use FollowedCompanyShelfError::{Busy, StaleParent};
+    let failed = || FollowedCompanyShelfError::Unavailable;
+    let caller = Caller::from_window(&window).map_err(|_| StaleParent)?;
+    let turn = entries.company_turn().await.map_err(|_| Busy)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _turn = turn;
+        entries
+            .current_company_child(&caller, child)
+            .map_err(|_| StaleParent)?;
+        let config = window.path().app_config_dir().map_err(|_| failed())?;
+        entries
+            .change_stopped_followed_companies(&config, &caller, child, action)
+            .map_err(|_| failed())
+    })
+    .await
+    .map_err(|_| failed())?
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) async fn set_up_followed_companies_again<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), FollowedCompanyShelfError> {
+    let child = company_shelf_input(window.label(), request.body())?;
+    let entries = Arc::clone(&state);
+    act_on_stopped_followed_companies(window, entries, child, StoppedAction::SetUp).await
+}
+
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) async fn finish_followed_companies_save<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, Arc<Entries>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), FollowedCompanyShelfError> {
+    let child = company_shelf_input(window.label(), request.body())?;
+    let entries = Arc::clone(&state);
+    act_on_stopped_followed_companies(window, entries, child, StoppedAction::Finish).await
 }

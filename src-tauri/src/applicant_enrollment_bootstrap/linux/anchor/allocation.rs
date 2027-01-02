@@ -20,7 +20,7 @@ pub(super) use company_writer::restore_stopped_follow_records;
 #[cfg(test)]
 pub(crate) use company_writer::write_company_follow;
 pub(crate) use company_writer::{
-    ApplicationHistoryWrite, DraftWrite, PriorityWrite, ReviewedPageReader,
+    ApplicationHistoryWrite, DraftWrite, PriorityWrite, ReviewedPageReader, StoppedFollow,
 };
 pub(crate) use company_writer::{with_original_company_writer, with_original_source_writer};
 

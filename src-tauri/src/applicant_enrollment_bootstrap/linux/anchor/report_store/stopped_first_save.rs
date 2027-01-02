@@ -53,7 +53,7 @@ enum Step {
 
 /// Why the files of a store could not be classified.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Failed {
+pub(in super::super) enum Failed {
     /// The system was short of something for a moment: the next reading may
     /// succeed, and nothing is known about the files.
     Passing,
@@ -84,7 +84,7 @@ fn opened(parent: &File, name: &CStr, flags: i32) -> io::Result<File> {
     open_child(parent, name, flags)
 }
 
-fn probe(parent: &File, name: &CStr) -> Result<Option<File>, Failed> {
+pub(in super::super) fn probe(parent: &File, name: &CStr) -> Result<Option<File>, Failed> {
     match opened(parent, name, libc::O_PATH) {
         Ok(file) => Ok(Some(file)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -92,7 +92,7 @@ fn probe(parent: &File, name: &CStr) -> Result<Option<File>, Failed> {
     }
 }
 
-fn readable(parent: &File, name: &CStr) -> Result<File, Failed> {
+pub(in super::super) fn readable(parent: &File, name: &CStr) -> Result<File, Failed> {
     Ok(opened(parent, name, libc::O_RDONLY | libc::O_NONBLOCK)?)
 }
 

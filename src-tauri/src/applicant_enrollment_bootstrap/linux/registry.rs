@@ -9,8 +9,8 @@ use crate::applicant_enrollment_commands::EnrollmentReceipt;
 use crate::applicant_enrollment_review::ApplicantReviewPresentation;
 use crate::recorded_object::RecordedObject;
 use private_sqlite::{
-    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PrivateStore,
-    PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
+    PreparedPair, PreparedPairCustody, PreparedPairResult, PreparedPairUse, PreparedRows,
+    PrivateStore, PrivateStoreUnavailable, read_prepared_pair, write_prepared_pair,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -150,6 +150,21 @@ impl OriginalRegistryPair<'_> {
             },
             journal: self.journal.as_fd(),
         }
+    }
+
+    /// Read the registry row of followed companies. `extended` is false while
+    /// its table does not exist.
+    pub(super) fn read_company_rows<T>(
+        &self,
+        custody: &impl PreparedPairCustody,
+        read: impl FnOnce(&PreparedRows<'_>, bool) -> Result<T, PrivateStoreUnavailable>,
+    ) -> Result<T, Unconfirmed> {
+        let scope = self.identity()?;
+        read_prepared_pair(self.prepared(), custody, |rows| {
+            let extended = schema::require_reader_schema(rows, &scope)?;
+            read(rows, extended)
+        })
+        .map_err(|_| Unconfirmed)
     }
 
     pub(super) fn write_company_transition(

@@ -1,5 +1,6 @@
 //! Produce only the next specified frame under the original company write hold.
 use super::{super::company_consent::ConfirmedFollow, *};
+use std::ffi::CString;
 
 pub(in super::super) struct CompanyAppend {
     pub(in super::super) bytes: Vec<u8>,
@@ -85,10 +86,49 @@ impl Lifecycle {
         &self,
         follow: &ConfirmedFollow,
     ) -> Result<bool, Unconfirmed> {
-        let start = &self.frames.first().ok_or(Unconfirmed)?.0;
-        let namespace = Uuid::from_bytes(start.namespace.0);
-        let migration = Uuid::from_bytes(start.migration_operation.0);
-        Ok(follow.migration_digest(namespace, migration)? == start.migration_intent.0)
+        began(&self.frames, follow)
+    }
+
+    /// Whether the request began an attempt which was abandoned since.
+    pub(in super::super) fn began_abandoned_attempt(
+        &self,
+        follow: &ConfirmedFollow,
+    ) -> Result<bool, Unconfirmed> {
+        began(&self.frames[..self.latest_attempt()], follow)
+    }
+
+    /// Abandon the latest attempt. Its folder and files stay as they are.
+    pub(in super::super) fn set_up_again(&self) -> Result<CompanyAppend, Unconfirmed> {
+        let (previous, head) = self.frames.last().ok_or(Unconfirmed)?;
+        let mut used: Vec<Uuid> = self
+            .frames
+            .iter()
+            .flat_map(|(frame, _)| frame.identifiers())
+            .map(|id| Uuid::from_bytes(id.0))
+            .collect();
+        let namespace = distinct_id(&used);
+        used.push(namespace);
+        let migration = distinct_id(&used);
+        let mut next = previous.clone();
+        next.version = 2;
+        next.seq = next.seq.checked_add(1).ok_or(Unconfirmed)?;
+        next.event = Event::SetUpAgain;
+        next.previous = Hex(*head);
+        next.namespace = Hex(*namespace.as_bytes());
+        next.migration_operation = Hex(*migration.as_bytes());
+        next.migration_intent =
+            set_up_intent(next.previous, next.namespace, next.migration_operation);
+        next.provisioning_operation = None;
+        next.provisioning_intent = None;
+        next.directory = None;
+        next.main = None;
+        next.journal = None;
+        next.store_schema = None;
+        next.store_scope = None;
+        if !next.event.may_follow(previous.event) || !next.renews(&self.frames) {
+            return Err(Unconfirmed);
+        }
+        CompanyAppend::encode(Some(self), next)
     }
 
     pub(in super::super) fn start_provisioning(
@@ -147,6 +187,16 @@ impl Lifecycle {
         self.next(Event::Ready, |_| Ok(()))
     }
 
+    /// The folder names of the attempts which were abandoned.
+    pub(in super::super) fn abandoned_folders(&self) -> Result<Vec<CString>, Unconfirmed> {
+        let mut folders = self.namespaces();
+        folders.pop();
+        folders
+            .into_iter()
+            .map(crate::applicant_enrollment_bootstrap::linux::company_shelf::namespace_name)
+            .collect()
+    }
+
     pub(in super::super) fn namespace(&self) -> Result<Uuid, Unconfirmed> {
         Ok(Uuid::from_bytes(
             self.frames.last().ok_or(Unconfirmed)?.0.namespace.0,
@@ -169,15 +219,43 @@ impl Lifecycle {
     ) -> Result<CompanyAppend, Unconfirmed> {
         let (previous, head) = self.frames.last().ok_or(Unconfirmed)?;
         let mut next = previous.clone();
-        next.seq += 1;
+        next.version = 1;
+        next.seq = next.seq.checked_add(1).ok_or(Unconfirmed)?;
         next.event = event;
         next.previous = Hex(*head);
         advance(&mut next)?;
-        if !next.continues(previous) {
+        if !event.may_follow(previous.event) || !next.continues(previous) {
             return Err(Unconfirmed);
         }
         CompanyAppend::encode(Some(self), next)
     }
+}
+
+/// Whether the request is the one which an attempt in `entries` recorded.
+fn began(entries: &[(Frame, [u8; 32])], follow: &ConfirmedFollow) -> Result<bool, Unconfirmed> {
+    for (frame, _) in entries {
+        let namespace = Uuid::from_bytes(frame.namespace.0);
+        let migration = Uuid::from_bytes(frame.migration_operation.0);
+        let began = match (frame.event, frame.provisioning_operation) {
+            (Event::MigrationStarted, _) => {
+                follow.migration_digest(namespace, migration)? == frame.migration_intent.0
+            }
+            (Event::ProvisioningStarted, Some(operation)) => {
+                let intent = follow.provisioning_digest(
+                    namespace,
+                    migration,
+                    frame.migration_intent.0,
+                    Uuid::from_bytes(operation.0),
+                )?;
+                frame.provisioning_intent == Some(Hex(intent))
+            }
+            _ => false,
+        };
+        if began {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn distinct_id(excluded: &[Uuid]) -> Uuid {
@@ -194,6 +272,8 @@ pub(in super::super) enum RegistryTransition {
     Migrate,
     Reserve,
     Ready,
+    /// Give the row to the attempt which set up again began.
+    Reset,
 }
 
 impl RegistryTransition {
@@ -204,16 +284,15 @@ impl RegistryTransition {
         chain: &Lifecycle,
         rows: &PreparedRows<'_>,
     ) -> Result<bool, PrivateStoreUnavailable> {
-        let frames = &chain.frames;
+        if matches!(self, Self::Migrate) {
+            return Ok(chain.frames.len() == 1);
+        }
+        self.target(chain)?;
         match self {
-            Self::Migrate => Ok(frames.len() == 1),
-            Self::Reserve if frames.len() == 3 => {
-                frames[1].0.matches_row(rows, "never_used", &frames[0].1)
-            }
-            Self::Ready if frames.len() == 6 => {
-                frames[2].0.matches_row(rows, "provisioning", &frames[2].1)
-            }
-            _ => Ok(false),
+            Self::Migrate => Ok(false),
+            Self::Reserve => Ok(chain.registry_row(rows, true)? == CompanyRow::NeverUsed),
+            Self::Ready => Ok(chain.registry_row(rows, true)? == CompanyRow::Provisioning),
+            Self::Reset => chain.abandoned_row(rows),
         }
     }
 
@@ -234,13 +313,15 @@ impl RegistryTransition {
         self,
         chain: &Lifecycle,
     ) -> Result<(&Frame, &'static str, &[u8; 32]), PrivateStoreUnavailable> {
-        let frames = &chain.frames;
-        match self {
-            Self::Migrate if frames.len() == 1 => Ok((&frames[0].0, "never_used", &frames[0].1)),
-            Self::Reserve if frames.len() == 3 => Ok((&frames[2].0, "provisioning", &frames[2].1)),
-            Self::Ready if frames.len() == 6 => Ok((&frames[5].0, "ready", &frames[5].1)),
-            _ => Err(PrivateStoreUnavailable),
-        }
+        let (last, head) = chain.frames.last().ok_or(PrivateStoreUnavailable)?;
+        let phase = match (self, last.event) {
+            (Self::Migrate, Event::MigrationStarted) => "never_used",
+            (Self::Reserve, Event::ProvisioningStarted) => "provisioning",
+            (Self::Ready, Event::JournalCreated) => "ready",
+            (Self::Reset, Event::SetUpAgain) => "never_used",
+            _ => return Err(PrivateStoreUnavailable),
+        };
+        Ok((last, phase, head))
     }
 
     pub(in super::super) fn apply(
@@ -279,6 +360,13 @@ impl RegistryTransition {
                  main=?3,journal=?4,store_schema=?5,store_scope=?6 WHERE slot=1 AND phase='provisioning'",
                 rusqlite::params![head.as_slice(), optional_blob(&frame.directory)?, optional_blob(&frame.main)?,
                     optional_blob(&frame.journal)?, frame.store_schema, frame.store_scope.as_ref().map(|value| value.0.as_slice())],
+            )?,
+            Self::Reset => rows.execute(
+                "UPDATE applicant_followed_companies SET phase='never_used',chain_head=?1,namespace=?2,
+                 migration_operation=?3,migration_intent=?4,provisioning_operation=NULL,
+                 provisioning_intent=NULL WHERE slot=1 AND phase IN ('never_used','provisioning')",
+                rusqlite::params![head.as_slice(), frame.namespace.0.as_slice(),
+                    frame.migration_operation.0.as_slice(), frame.migration_intent.0.as_slice()],
             )?,
         };
         if changed != 1 || !frame.matches_row(rows, phase, head)? {

@@ -174,14 +174,14 @@ fn absent(parent: &File, name: &CStr) -> bool {
 }
 
 pub(super) fn no_apparent_company_namespace(directory: &File) -> Result<bool, Unconfirmed> {
-    no_other_company_namespace(directory, None)
+    no_other_company_namespace(directory, &[])
 }
 
 /// This check only excludes other names. The caller must separately prove
 /// absence or the original physical identity of the nominated directory.
 pub(super) fn no_other_company_namespace(
     directory: &File,
-    allowed: Option<&CStr>,
+    allowed: &[&CStr],
 ) -> Result<bool, Unconfirmed> {
     let mut entries = std::fs::read_dir(descriptor_path(directory))?;
     for _ in 0..MAX_WRITING_ROOT_ENTRIES {
@@ -190,7 +190,9 @@ pub(super) fn no_other_company_namespace(
         };
         let name = entry?.file_name();
         let name = name.as_encoded_bytes();
-        if name.starts_with(b"followed-companies") && allowed.map(CStr::to_bytes) != Some(name) {
+        if name.starts_with(b"followed-companies")
+            && !allowed.iter().any(|allowed| allowed.to_bytes() == name)
+        {
             return Ok(false);
         }
     }
@@ -629,12 +631,12 @@ mod company_namespace_tests {
         assert!(no_apparent_company_namespace(&held).unwrap());
         fs::create_dir(&accepted).unwrap();
         assert!(!no_apparent_company_namespace(&held).unwrap());
-        assert!(no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        assert!(no_other_company_namespace(&held, &[&allowed]).unwrap());
         let stray = home.path().join("followed-companies-unknown");
         symlink("does-not-exist", &stray).unwrap();
-        assert!(!no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        assert!(!no_other_company_namespace(&held, &[&allowed]).unwrap());
         fs::remove_file(stray).unwrap();
-        assert!(no_other_company_namespace(&held, Some(&allowed)).unwrap());
+        assert!(no_other_company_namespace(&held, &[&allowed]).unwrap());
         assert!(namespace_name(Uuid::nil()).is_err());
     }
 }

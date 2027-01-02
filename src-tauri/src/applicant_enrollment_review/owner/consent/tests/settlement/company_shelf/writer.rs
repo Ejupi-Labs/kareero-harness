@@ -365,7 +365,7 @@ fn rolled_back_first_follow_leaves_an_unconfirmed_original_and_never_replays() {
         &location,
         &native,
         goal,
-        json!({"status":"unavailable"}),
+        json!({"status":"set_up_again","newEntry":true}),
         false,
     );
     assert!(
@@ -550,19 +550,15 @@ fn withdraw_at_frame(expected: usize) {
         );
     }
     connection.close().unwrap();
-    let attested = if expected == 2 {
-        "empty"
-    } else {
-        "unavailable"
+    // A list which was never used reads as empty. Every other stop offers a set
+    // up, which after the first entry still adds no new kind of entry.
+    let attested = match expected {
+        1 => json!({"status":"set_up_again","newEntry":false}),
+        2 => json!({"status":"empty"}),
+        _ => json!({"status":"set_up_again","newEntry":true}),
     };
     let native = FirstApplicantAuthority::new(config.clone());
-    crate::saved_goal_entries::assert_company_shelf_wire(
-        &location,
-        &native,
-        goal,
-        json!({"status":attested}),
-        false,
-    );
+    crate::saved_goal_entries::assert_company_shelf_wire(&location, &native, goal, attested, false);
     assert!(
         write_company_follow(
             &config,
@@ -1609,4 +1605,443 @@ fn saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start() {
     println!(
         "\nKAREERO_COMPANY_WRITE_CHECK saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start"
     );
+}
+
+/// One confirmed applicant, a goal and what the followed companies page does.
+struct StoppedList {
+    location: PathBuf,
+    config: PathBuf,
+    initial: Frame,
+    prefix: Vec<u8>,
+    goal: Uuid,
+}
+
+const SET_UP: &str = "set_up_followed_companies_again";
+const FINISH: &str = "finish_followed_companies_save";
+
+impl StoppedList {
+    fn confirm() -> Self {
+        let (location, config) = isolated_application_paths();
+        confirm_with_original_writing(&location, &config);
+        let initial = start_frame(&config, &location);
+        let prefix = original_bytes(&config).1;
+        let goal = goal(&location);
+        Self {
+            location,
+            config,
+            initial,
+            prefix,
+            goal,
+        }
+    }
+
+    fn fresh(&self) -> ConfirmedFollow {
+        input(&self.initial, self.goal).freeze().unwrap()
+    }
+
+    fn log(&self) -> Vec<u8> {
+        original_bytes(&self.config).1
+    }
+
+    fn events(&self) -> Vec<String> {
+        events(self.log(), &self.prefix)
+    }
+
+    fn writing(&self) -> PathBuf {
+        reserved_child(&self.config, &self.location)
+            .join(format!("applicant-writing-{}", self.initial.writing_child))
+    }
+
+    /// The folder of the latest attempt.
+    fn folder(&self) -> PathBuf {
+        let chain = frames(&self.log(), &self.prefix);
+        let namespace = chain.last().unwrap()["namespace"].as_str().unwrap();
+        self.writing()
+            .join(format!("followed-companies-{namespace}"))
+    }
+
+    fn database(&self) -> PathBuf {
+        self.folder().join("followed-companies.sqlite3")
+    }
+
+    /// The log, the registry and every file of every company folder.
+    fn everything(&self) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        let registry =
+            reserved_child(&self.config, &self.location).join("applicant-registry.sqlite3");
+        let mut files = vec![journal_of(&registry), registry];
+        for folder in fs::read_dir(self.writing()).unwrap() {
+            let folder = folder.unwrap().path();
+            if folder.is_dir() {
+                files.extend(
+                    fs::read_dir(folder)
+                        .unwrap()
+                        .map(|file| file.unwrap().path()),
+                );
+            }
+        }
+        files.sort();
+        let mut bytes = vec![(PathBuf::new(), Some(self.log()))];
+        bytes.extend(files.into_iter().map(|path| {
+            let content = fs::read(&path).ok();
+            (path, content)
+        }));
+        bytes
+    }
+
+    /// A first follow which the goal leaves as soon as the log ends in `event`.
+    fn stop_after(&self, event: &str) -> ConfirmedFollow {
+        let follow = self.fresh();
+        let left = Cell::new(false);
+        let stopped = write_company_follow(
+            &self.config,
+            &self.location,
+            &follow,
+            &|_, _| {
+                left.set(left.get() || self.events().last().is_some_and(|last| last == event));
+                !left.get()
+            },
+            |_, _, _| panic!("a stopped follow reached its database"),
+            |_, _| -> Result<(), _> { panic!("a stopped follow was confirmed") },
+        );
+        assert!(stopped.is_err() && left.get(), "{event}");
+        follow
+    }
+
+    /// A first follow whose transaction was rolled back after every file was made.
+    fn roll_back(&self) -> ConfirmedFollow {
+        let follow = self.fresh();
+        let result = write_company_follow(
+            &self.config,
+            &self.location,
+            &follow,
+            &|_, _| true,
+            |rows, ready, first| {
+                follow::save(rows, ready, &follow, first)?;
+                Err(PrivateStoreUnavailable)
+            },
+            |_, _| -> Result<(), _> { panic!("a rolled back follow was confirmed") },
+        );
+        assert!(result.is_err());
+        assert_eq!(self.events().last().unwrap(), "journal_created");
+        follow
+    }
+
+    fn press(
+        &self,
+        action: &str,
+    ) -> (
+        serde_json::Value,
+        Result<(), serde_json::Value>,
+        serde_json::Value,
+    ) {
+        let native = FirstApplicantAuthority::new(self.config.clone());
+        let (before, acted) =
+            crate::saved_goal_entries::company_shelf_and_action(&native, self.goal, Some(action));
+        let (result, after) = acted.unwrap();
+        (before, result, after)
+    }
+
+    /// What the page reads. Reading changes no byte.
+    fn shelf(&self) -> serde_json::Value {
+        let before = self.everything();
+        let native = FirstApplicantAuthority::new(self.config.clone());
+        let (shelf, _) =
+            crate::saved_goal_entries::company_shelf_and_action(&native, self.goal, None);
+        assert!(self.everything() == before, "reading changed a file");
+        shelf
+    }
+
+    fn set_up(&self, new_entry: bool) {
+        let (before, result, after) = self.press(SET_UP);
+        assert_eq!(
+            before,
+            json!({"status":"set_up_again","newEntry":new_entry})
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(after, json!({"status":"empty"}));
+        // A second press on the finished set up changes nothing.
+        let ready = self.everything();
+        assert_eq!(self.press(SET_UP).1, Ok(()));
+        assert!(self.everything() == ready, "a repeated set up wrote");
+    }
+
+    fn offers_nothing(&self) {
+        let before = self.everything();
+        assert_eq!(self.shelf(), json!({"status":"unusable"}));
+        for action in [SET_UP, FINISH] {
+            assert_eq!(self.press(action).1, Err(json!("unavailable")), "{action}");
+        }
+        assert!(self.everything() == before, "a refused action wrote");
+    }
+
+    fn assert_listed(&self, shelf: &serde_json::Value) {
+        assert_eq!(shelf["status"], "available");
+        assert_eq!(shelf["companies"].as_array().unwrap().len(), 1);
+        assert_eq!(shelf["companies"][0]["name"], "Alder Works");
+    }
+
+    fn refuses(&self, earlier: &[ConfirmedFollow]) {
+        let saved = self.everything();
+        for follow in earlier {
+            assert!(submit_follow(&self.config, &self.location, follow).is_err());
+        }
+        assert!(self.everything() == saved, "an abandoned request wrote");
+    }
+}
+
+fn folder_bytes(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves() {
+    stop_here_when_asked();
+    let test = "set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves";
+    let list = StoppedList::confirm();
+
+    // The migration stopped: its row and second entry are completed.
+    let first = list.stop_after("migration_started");
+    list.set_up(false);
+    assert_eq!(list.events(), ["migration_started", "migration_settled"]);
+
+    let second = list.stop_after("provisioning_started");
+    // A folder which the log does not name is never taken for one of its own.
+    let foreign = list.writing().join("followed-companies-copied");
+    fs::create_dir(&foreign).unwrap();
+    list.offers_nothing();
+    fs::remove_dir(&foreign).unwrap();
+    list.set_up(true);
+    assert_eq!(list.events().last().unwrap(), "set_up_again");
+
+    // A transaction which wrote pages and never committed.
+    let third = list.roll_back();
+    stop_a_save(test, &list.database(), SYNCED_CHANGE);
+    let abandoned = list.folder();
+    let kept = folder_bytes(&abandoned);
+    list.set_up(true);
+    assert!(
+        folder_bytes(&abandoned) == kept,
+        "the abandoned folder changed"
+    );
+
+    let follow = list.fresh();
+    submit_follow(&list.config, &list.location, &follow).unwrap();
+    list.assert_listed(&list.shelf());
+    list.refuses(&[first, second, third]);
+    assert!(
+        folder_bytes(&abandoned) == kept,
+        "the abandoned folder changed"
+    );
+    assert!(list.log().starts_with(&list.prefix));
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself() {
+    stop_here_when_asked();
+    let test = "set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself";
+    let list = StoppedList::confirm();
+
+    let first = list.stop_after("directory_created");
+    list.set_up(true);
+    let second = list.stop_after("main_created");
+    // A moved folder offers nothing until it is back.
+    let folder = list.folder();
+    let moved = list.writing().join("moved-away");
+    fs::rename(&folder, &moved).unwrap();
+    list.offers_nothing();
+    fs::rename(&moved, &folder).unwrap();
+    list.set_up(true);
+
+    // The first journal sync of the first follow, before any page.
+    let third = list.roll_back();
+    fs::write(journal_of(&list.database()), []).unwrap();
+    stop_a_first_save(test, &list.database());
+
+    // The action stops after its new entry, before the registry row.
+    let before = list.events().len();
+    assert!(
+        with_original_company_writer(&list.config, &list.location, |writer| {
+            writer.set_up_followed_companies(&|| list.events().len() == before)
+        })
+        .is_err()
+    );
+    assert_eq!(list.events().len(), before + 1);
+    let stopped = list.log();
+    list.set_up(false);
+    assert!(list.log() == stopped, "completing the row appended");
+
+    submit_follow(&list.config, &list.location, &list.fresh()).unwrap();
+    list.assert_listed(&list.shelf());
+    list.refuses(&[first, second, third]);
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn finish_completes_a_saved_first_follow_without_following_again() {
+    let list = StoppedList::confirm();
+    let follow = list.fresh();
+    let confirmations = Cell::new(0);
+    // The commit succeeds and the registry is never told.
+    let lost = write_company_follow(
+        &list.config,
+        &list.location,
+        &follow,
+        &|_, _| true,
+        |rows, ready, first| follow::save(rows, ready, &follow, first),
+        |rows, ready| {
+            confirmations.set(confirmations.get() + 1);
+            if confirmations.get() == 2 {
+                return Err(PrivateStoreUnavailable);
+            }
+            confirm(rows, ready, &follow)
+        },
+    );
+    assert!(lost.is_err());
+    assert_eq!(list.events().last().unwrap(), "journal_created");
+    let database = fs::read(list.database()).unwrap();
+    let unfinished = json!({"status":"unfinished_first_follow"});
+    assert_eq!(list.shelf(), unfinished);
+    let saved = list.everything();
+    assert_eq!(list.press(SET_UP).1, Err(json!("unavailable")));
+    assert!(list.everything() == saved, "a saved company was abandoned");
+
+    let (before, result, after) = list.press(FINISH);
+    assert_eq!((before, result), (unfinished.clone(), Ok(())));
+    list.assert_listed(&after);
+    assert_eq!(list.events().last().unwrap(), "ready");
+    assert!(fs::read(list.database()).unwrap() == database);
+    let finished = list.everything();
+    let replayed = write_company_follow(
+        &list.config,
+        &list.location,
+        &follow,
+        &|_, _| true,
+        |_, _, _| panic!("the saved request ran again"),
+        |rows, ready| confirm(rows, ready, &follow),
+    );
+    assert_eq!(replayed.unwrap(), REASON);
+    assert_eq!(list.press(FINISH).1, Ok(()));
+    assert!(list.everything() == finished, "a finished list changed");
+
+    // The same state after the registry was told and before the last entry.
+    let log = list.log();
+    let chain = log.len() - list.prefix.len() - b"kareero-company-lifecycle-v1\n".len();
+    let mut last = list.prefix.len() + b"kareero-company-lifecycle-v1\n".len();
+    let end = last + chain;
+    loop {
+        let length = u32::from_le_bytes(log[last..last + 4].try_into().unwrap()) as usize;
+        if last + 36 + length == end {
+            break;
+        }
+        last += 36 + length;
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .open(
+            list.config
+                .join("applicant-enrollment")
+                .join("applicant-preparation.log"),
+        )
+        .unwrap()
+        .set_len(last as u64)
+        .unwrap();
+    assert_eq!(list.events().last().unwrap(), "journal_created");
+    let (before, result, after) = list.press(FINISH);
+    assert_eq!((before, result), (unfinished, Ok(())));
+    list.assert_listed(&after);
+    assert!(list.log() == log, "the finished log differs");
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK finish_completes_a_saved_first_follow_without_following_again"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing() {
+    stop_here_when_asked();
+    let test = "finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing";
+    let list = StoppedList::confirm();
+    submit_follow(&list.config, &list.location, &list.fresh()).unwrap();
+    let database = list.database();
+    let saved = pair_bytes(&database);
+    let log = list.log();
+
+    stop_a_save(test, &database, SYNCED_CHANGE);
+    let (before, result, after) = list.press(FINISH);
+    assert_eq!(
+        (before, result),
+        (json!({"status":"unfinished_save"}), Ok(()))
+    );
+    list.assert_listed(&after);
+    assert!(!journal_active(&database));
+    assert!(fs::read(&database).unwrap() == saved.0.clone().unwrap());
+    assert!(list.log() == log);
+    let saved = pair_bytes(&database);
+
+    // An emptied database beside an active journal, which SQLite would delete.
+    stop_a_save(test, &database, SYNCED_CHANGE);
+    let interrupted = pair_bytes(&database);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&database)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    list.offers_nothing();
+    // An active journal which records no pages would cut the list to nothing.
+    write_pair_back(&database, &interrupted);
+    let mut journal = interrupted.1.clone().unwrap();
+    journal[16..20].fill(0);
+    fs::write(journal_of(&database), journal).unwrap();
+    list.offers_nothing();
+    // The registry says ready beside two empty files.
+    fs::write(&database, []).unwrap();
+    fs::write(journal_of(&database), []).unwrap();
+    list.offers_nothing();
+    write_pair_back(&database, &saved);
+    list.assert_listed(&list.shelf());
+    println!(
+        "\nKAREERO_COMPANY_WRITE_CHECK finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing"
+    );
+}
+
+#[test]
+#[ignore = "needs an isolated account"]
+fn a_full_company_log_offers_no_further_set_up() {
+    let list = StoppedList::confirm();
+    list.stop_after("migration_started");
+    list.set_up(false);
+    let mut attempts = 0;
+    let full = loop {
+        list.stop_after("provisioning_started");
+        if list.shelf() == json!({"status":"unusable"}) {
+            break list.log();
+        }
+        assert_eq!(list.press(SET_UP).1, Ok(()));
+        attempts += 1;
+        assert!(attempts < 40, "the log never filled");
+    };
+    assert!(attempts >= 2);
+    list.offers_nothing();
+    assert!(list.log() == full);
+    println!("\nKAREERO_COMPANY_WRITE_CHECK a_full_company_log_offers_no_further_set_up");
 }

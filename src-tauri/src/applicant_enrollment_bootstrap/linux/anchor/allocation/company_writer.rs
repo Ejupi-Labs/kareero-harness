@@ -227,6 +227,12 @@ impl OriginalCompanyWriter<'_> {
         if retry.is_some_and(|(expected, _)| expected != &initial) {
             return Err(Unconfirmed);
         }
+        // No request of an abandoned attempt can ever run.
+        if let Some(chain) = registry.preparation.lifecycle.as_ref()
+            && chain.began_abandoned_attempt(follow)?
+        {
+            return Err(Unconfirmed);
+        }
         let (ready, creation) = match initial {
             ShelfAttestation::Unextended => {
                 let started = Lifecycle::start(
@@ -235,7 +241,7 @@ impl OriginalCompanyWriter<'_> {
                     &evidence.writing_original,
                 )?;
                 let name = namespace_name(started.resulted_in.namespace()?)?;
-                let empty = EmptyNamespace::observe(&guard, name)?;
+                let empty = EmptyNamespace::observe(&guard, name, Vec::new())?;
                 registry.append_company(started, &|registry| {
                     guard.current(registry) && empty.current()
                 })?;
@@ -261,7 +267,11 @@ impl OriginalCompanyWriter<'_> {
                 if registry.chain()?.started_for(follow)? {
                     return Err(Unconfirmed);
                 }
-                let empty = EmptyNamespace::observe(&guard, namespace_name(namespace)?)?;
+                let empty = EmptyNamespace::observe(
+                    &guard,
+                    namespace_name(namespace)?,
+                    registry.chain()?.abandoned_folders()?,
+                )?;
                 let (ready, created) = provision(&mut registry, &guard, empty, follow)?;
                 (ready, Some(created))
             }
@@ -383,25 +393,7 @@ impl OriginalCompanyWriter<'_> {
         let ShelfAttestation::Ready(ready) = guard.attestation(&registry, settlement)? else {
             return Ok(());
         };
-        let mut pair = CompanyWritePair::open(&guard, &ready, None)?;
-        if !stopped_save::interrupted_transaction(&pair.main, &pair.read_journal)? {
-            return Ok(());
-        }
-        pair.open_write_journal()?;
-        let owner_current = || guard.current(&registry);
-        let custody = PairWriteCustody {
-            pair: &pair,
-            owner_current: &owner_current,
-        };
-        if !custody.admit_content_writes() {
-            return Err(Unconfirmed);
-        }
-        stopped_save::end_stopped_transaction(
-            &pair.read_journal,
-            pair.write_journal.as_ref().ok_or(Unconfirmed)?,
-            pair.prepared(true)?,
-            &custody,
-        )
+        end_stopped_list_save(&registry, &guard, &ready)
     }
 
     /// The caller has claimed the selected detail once and completed its
@@ -523,6 +515,33 @@ fn require_outcome(
         |row| row.get(0),
     )?;
     exact.then_some(()).ok_or(PrivateStoreUnavailable)
+}
+
+/// Undo the transaction of a later save which stopped, on the original pair.
+fn end_stopped_list_save(
+    registry: &PreparedRegistryRead<'_>,
+    guard: &WritingDirectory<'_>,
+    ready: &ReadyShelf,
+) -> Result<(), Unconfirmed> {
+    let mut pair = CompanyWritePair::open(guard, ready, None)?;
+    if !stopped_save::interrupted_transaction(&pair.main, &pair.read_journal)? {
+        return Ok(());
+    }
+    pair.open_write_journal()?;
+    let owner_current = || guard.current(registry);
+    let custody = PairWriteCustody {
+        pair: &pair,
+        owner_current: &owner_current,
+    };
+    if !custody.admit_content_writes() {
+        return Err(Unconfirmed);
+    }
+    stopped_save::end_stopped_transaction(
+        &pair.read_journal,
+        pair.write_journal.as_ref().ok_or(Unconfirmed)?,
+        pair.prepared(true)?,
+        &custody,
+    )
 }
 
 impl PreparedRegistryRead<'_> {
@@ -718,19 +737,30 @@ impl PreparedPairCustody for RegistryWriteCustody<'_, '_> {
 struct EmptyNamespace<'a, 'original> {
     guard: &'a WritingDirectory<'original>,
     name: CString,
+    /// Folders of abandoned attempts, which may stay beside the new one.
+    abandoned: Vec<CString>,
     names: NamespaceContinuity,
 }
 
 impl<'a, 'original> EmptyNamespace<'a, 'original> {
-    fn observe(guard: &'a WritingDirectory<'original>, name: CString) -> Result<Self, Unconfirmed> {
+    fn observe(
+        guard: &'a WritingDirectory<'original>,
+        name: CString,
+        abandoned: Vec<CString>,
+    ) -> Result<Self, Unconfirmed> {
         let names = NamespaceContinuity::observe_all(&guard.root)?;
-        let empty = Self { guard, name, names };
+        let empty = Self {
+            guard,
+            name,
+            abandoned,
+            names,
+        };
         empty.current().then_some(empty).ok_or(Unconfirmed)
     }
 
     fn current(&self) -> bool {
         self.names.current()
-            && matches!(no_other_company_namespace(&self.guard.root, None), Ok(true))
+            && only_folders(&self.guard.root, &self.abandoned, None)
             && self.names.current()
     }
 
@@ -751,6 +781,7 @@ impl<'a, 'original> EmptyNamespace<'a, 'original> {
         directory.sync_all()?;
         parent.sync_all()?;
         let created = NewCompanyDirectory {
+            abandoned: self.abandoned,
             name: self.name,
             directory,
             witness,
@@ -764,6 +795,7 @@ impl<'a, 'original> EmptyNamespace<'a, 'original> {
 }
 
 struct NewCompanyDirectory {
+    abandoned: Vec<CString>,
     name: CString,
     directory: File,
     witness: ObjectWitness,
@@ -774,13 +806,20 @@ struct NewCompanyDirectory {
 impl NewCompanyDirectory {
     fn current(&self, parent: &File) -> bool {
         self.other_names.current()
-            && matches!(
-                no_other_company_namespace(parent, Some(&self.name)),
-                Ok(true)
-            )
+            && only_folders(parent, &self.abandoned, Some(&self.name))
             && named_directory(parent, &self.name).ok().as_ref() == Some(&self.witness)
             && self.creation.borrow_mut().confirm().is_ok()
     }
+}
+
+/// Whether no company folder but these is under the writing folder.
+fn only_folders(parent: &File, abandoned: &[CString], current: Option<&CStr>) -> bool {
+    let allowed: Vec<&CStr> = abandoned
+        .iter()
+        .map(CString::as_c_str)
+        .chain(current)
+        .collect();
+    matches!(no_other_company_namespace(parent, &allowed), Ok(true))
 }
 
 fn named_directory(parent: &File, name: &CStr) -> Result<ObjectWitness, Unconfirmed> {
@@ -895,6 +934,8 @@ fn provision(
     Ok((registry.chain()?.established_pair()?, created))
 }
 
+mod stopped_follow;
+pub(crate) use stopped_follow::StoppedFollow;
 mod application_history;
 pub(crate) use application_history::ApplicationHistoryWrite;
 mod open_application;

@@ -30,7 +30,7 @@ pub(crate) use allocation::AssessmentWritingOwner;
 pub(crate) use allocation::write_company_follow;
 pub(crate) use allocation::{
     ApplicationHistoryWrite, DraftWrite, HeldCompanyPrioritiesOwner, HeldWritingOwner,
-    PendingWritingOwner, PriorityWrite, ReviewedPageReader, WritingAccess,
+    PendingWritingOwner, PriorityWrite, ReviewedPageReader, StoppedFollow, WritingAccess,
 };
 pub(crate) use allocation::{with_original_company_writer, with_original_source_writer};
 use continuity::AbsentReadNames;

@@ -149,6 +149,11 @@ COMPANY_WRITES = (
     "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
     "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
     "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
+    "set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves",
+    "set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself",
+    "finish_completes_a_saved_first_follow_without_following_again",
+    "finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing",
+    "a_full_company_log_offers_no_further_set_up",
 )
 CASES.update({name: COMPANY_OWNER + "writer::" + name for name in COMPANY_WRITES})
 CHECKS.update({name: "KAREERO_COMPANY_WRITE_CHECK " + name for name in COMPANY_WRITES})
@@ -353,7 +358,7 @@ COMPANY_PANIC_SOURCES = {
     COMPANY_FIXTURE_SOURCE + ".rs": ("company-fixture", 512, COMPANY_CASES),
     COMPANY_FIXTURE_SOURCE + "/projection.rs": ("company-projection", 1024, ("company-reader",)),
     "src/saved_goal_entries/feature/tests/company_shelf.rs": ("company-wire", 512, ("company-reader",)),
-    COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 1024, COMPANY_WRITES),
+    COMPANY_FIXTURE_SOURCE + "/writer.rs": ("company-writer", 4096, COMPANY_WRITES),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check.rs": ("source-check", 1024, tuple(SOURCE_CHECKS)),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check/processes.rs": ("source-process", 1024, SOURCE_PROCESS_CASES),
     COMPANY_FIXTURE_SOURCE + "/writer/source_check/openings.rs": ("company-openings", 1024, OPENING_CASES),
@@ -1299,9 +1304,16 @@ def invoke(binary, directory, environment, arguments):
         limit = 240
     elif arguments == renumbered:
         limit = 360
-    elif arguments in (page_saves, shortage):
-        # Every refused save opens its own visit, so these cases run long.
+    elif arguments == shortage:
+        # Every refused save opens its own visit, and the time differs by more
+        # than a factor of two between computers.
+        limit = 360
+    elif arguments == page_saves:
+        # Every refused save opens its own visit, so this case runs long.
         limit = 240
+    elif arguments == visit_arguments("a_full_company_log_offers_no_further_set_up"):
+        # Every attempt of a full log is stopped and set up.
+        limit = 360
     elif arguments[1:] == ["--ignored", "--exact", "--show-output", "--test-threads=1"] and (
             arguments[0] in (CASES["restored-writer"], CASES["restored-reader"])):
         # The writer follows one employer, excludes it, restores it, and

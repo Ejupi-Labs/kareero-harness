@@ -43,8 +43,9 @@ import { matchPersonalHistoryReply, mountPersonalHistoryReply } from './personal
 import type { HistoryReplyHandoff } from './campaign-history-replies';
 import { mountVerifiedOpeningHistory, type OriginalAssessment } from './verified-opening-assessment';
 import { mountVerifiedOpenings, verifiedOpeningActivationKey, type VerifiedOpeningReader } from './verified-openings';
-import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, stoppedFirstFollowNotice, type FollowedCompaniesOpener } from './followed-companies-arrival';
-import { createFollowedCompaniesNative } from './native-followed-companies';
+import { companyEntryUnavailable, companyOpeningStatus, companyRecordsUnavailable, mountFollowedCompaniesArrival, retainFollowedCompaniesOpener, type FollowedCompaniesOpener } from './followed-companies-arrival';
+import { createFollowedCompaniesNative, type CompanyShelf } from './native-followed-companies';
+import { isStoppedShelf, stoppedFollowedCompanies } from './followed-companies-stopped';
 import { mountFollowedCompanies } from './followed-companies';
 import { createOpenApplicationNative } from './open-application-native';
 import { createCompanyPrioritiesNative } from './company-priorities-native';
@@ -1300,15 +1301,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const retireVisit = () => {
         if (!currentCompanyVisit()) return;
         retired = true;
-        if (!companyWorkspace) { holdEntry(); return; }
         const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        if (!companyWorkspace && !workspace?.childElementCount) { holdEntry(); return; }
         let restoreBack = workspace?.contains(doc.activeElement);
         // Words which were not saved stay on the page until the person leaves.
-        if (companyWorkspace.close(!!restoreBack && !doc.hidden)) {
+        if (companyWorkspace?.close(!!restoreBack && !doc.hidden)) {
           restoreBack = false;
         } else {
-          companyWorkspace.dispose();
+          companyWorkspace?.dispose();
           companyWorkspace = undefined;
+          workspace?.replaceChildren();
         }
         page.status = heldStatus;
         content.querySelector('.followed-companies')?.removeAttribute('aria-busy');
@@ -1332,24 +1334,22 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         create: createCompanyPrioritiesNative(child, companyPrioritiesInvoke, retireVisit),
         goalDetail: [page.goal.aim, 'Saved on this device · ' + savedTime(page.goal.createdAt)].filter(Boolean).join(' · '),
       };
+      const openShelf = (shelf: Extract<CompanyShelf, { status: 'first_review' | 'empty' | 'available' }>) => {
+        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
+        if (!workspace || !currentCompanyVisit()) return;
+        companyWorkspace = mountFollowedCompanies(workspace, shelf, native, page.goal.title, currentCompanyVisit,
+          options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities, openCvImport);
+        showStatus(shelf.status === 'available' ? 'Choose a company to view its saved evidence.'
+          : 'You can follow a company for this goal.');
+      };
       void native.readShelf().then(result => {
         if (!currentCompanyVisit()) return;
         if (!result) { holdEntry(); return; }
-        if (result.status === 'unavailable') {
-          showStatus(companyRecordsUnavailable, () => {
-            const notice = doc.createElement('p');
-            notice.textContent = stoppedFirstFollowNotice;
-            content.querySelector('[data-followed-companies-workspace]')?.append(notice);
-          });
-          return;
-        }
-        const workspace = content.querySelector<HTMLElement>('[data-followed-companies-workspace]');
-        if (workspace && currentCompanyVisit()) {
-          companyWorkspace = mountFollowedCompanies(workspace, result, native, page.goal.title, currentCompanyVisit,
-            options.employerExclusion?.forSavedCompany(child), openApplication, companyNote, priorities, openCvImport);
-          showStatus(result.status === 'available' ? 'Choose a company to view its saved evidence.'
-            : 'You can follow a company for this goal.');
-        }
+        if (result.status === 'unavailable') { showStatus(companyRecordsUnavailable); return; }
+        if (!isStoppedShelf(result)) { openShelf(result); return; }
+        const stopped = stoppedFollowedCompanies({ content, shelf: result, native, current: currentCompanyVisit,
+          open: openShelf, remember: status => { page.status = status; } });
+        showStatus(stopped.status, stopped.show);
       }, holdEntry);
     }, opener);
   }

@@ -19,8 +19,11 @@ export interface CompanySource extends Omit<CompanySummary, 'company'> {
   channel: { destination: string; scope: string; instructions: string; excerpt: string } | null;
 }
 
+/** A list which cannot be read because a save stopped, and what can be done. */
+export type StoppedShelf = { status: 'set_up_again'; newEntry: boolean }
+  | { status: 'unfinished_first_follow' } | { status: 'unfinished_save' } | { status: 'unusable' };
 export type CompanyShelf = { status: 'unavailable' } | { status: 'first_review' } | { status: 'empty' }
-  | { status: 'available'; companies: CompanySummary[] };
+  | { status: 'available'; companies: CompanySummary[] } | StoppedShelf;
 export type CompanyReview = { review: string; goal: string; firstUse: boolean; source: CompanySource };
 export type CompanyFollowResult = { status: 'unconfirmed' }
   | { status: 'saved' | 'already_followed'; company: CompanySummary };
@@ -103,8 +106,13 @@ export function companySource(value: unknown): value is CompanySource {
 
 function shelf(value: unknown): value is CompanyShelf {
   if (!record(value)) return false;
-  if (value.status === 'unavailable' || value.status === 'first_review' || value.status === 'empty') {
+  if (value.status === 'unavailable' || value.status === 'first_review' || value.status === 'empty'
+    || value.status === 'unfinished_first_follow' || value.status === 'unfinished_save'
+    || value.status === 'unusable') {
     return exact(value, ['status']);
+  }
+  if (value.status === 'set_up_again') {
+    return exact(value, ['status', 'newEntry']) && typeof value.newEntry === 'boolean';
   }
   if (value.status !== 'available' || !exact(value, ['status', 'companies']) || !Array.isArray(value.companies)
     || value.companies.length === 0 || value.companies.length > 200 || !value.companies.every(summary)) return false;
@@ -214,6 +222,17 @@ export function createFollowedCompaniesNative(
     officialCompanyChecks,
     officialCompanyWebsites,
     readShelf: () => request('read_followed_companies_shelf', {}, shelf),
+    /** One set up or finish of a stopped save. True when its turn did not come, so nothing ran.
+     * Any other answer, or none, is settled by reading the list again. */
+    async recover(action: 'set-up' | 'finish'): Promise<boolean> {
+      const command = action === 'set-up' ? 'set_up_followed_companies_again' : 'finish_followed_companies_save';
+      try {
+        await request(command, {}, (value): value is null => value === null);
+      } catch (error) {
+        return error === 'busy';
+      }
+      return false;
+    },
     review: (url: string) => request('review_company_source', { url }, review),
     retire: async (reviewId: string) => {
       try { await request('retire_company_review', { review: reviewId }, (value): value is null => value === null); }

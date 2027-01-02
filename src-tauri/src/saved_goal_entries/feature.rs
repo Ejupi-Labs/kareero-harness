@@ -1227,8 +1227,8 @@ mod tests;
 pub(crate) use tests::{
     PersonalOpeningEvidence, assert_company_shelf_fresh_child, assert_company_shelf_wire,
     assert_first_public_routes, assert_personal_opening_cycle,
-    assert_personal_opening_directory_capacity, with_first_public_reply_fixture,
-    write_personal_opening_cycle,
+    assert_personal_opening_directory_capacity, company_shelf_and_action,
+    with_first_public_reply_fixture, write_personal_opening_cycle,
 };
 
 #[cfg(all(test, target_os = "linux"))]

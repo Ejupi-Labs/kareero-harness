@@ -1,0 +1,99 @@
+/** The followed companies page of a list whose save stopped. */
+import type { CompanyShelf, FollowedCompaniesNative, StoppedShelf } from './native-followed-companies';
+import {
+  holdStoppedAction, stoppedActionDone, stoppedSaveBlock, type StoppedAction, type StoppedState,
+} from './stopped-first-save';
+import { stillBusy } from './workspace-controls';
+
+const states: Record<StoppedShelf['status'], StoppedState> = {
+  set_up_again: 'set-up-again',
+  unfinished_first_follow: 'finish-first-company',
+  unfinished_save: 'finish-save',
+  unusable: 'cannot-use',
+};
+
+type ReadShelf = Exclude<CompanyShelf, { status: 'unavailable' } | StoppedShelf>;
+
+export function isStoppedShelf(shelf: CompanyShelf): shelf is StoppedShelf {
+  return Object.hasOwn(states, shelf.status);
+}
+
+/**
+ * The state of one list, shown by `show`. `status` is its first status line.
+ * Once an action succeeds `open` shows the list in the same place.
+ */
+export function stoppedFollowedCompanies(options: {
+  content: HTMLElement;
+  shelf: StoppedShelf;
+  native: Pick<FollowedCompaniesNative, 'recover' | 'readShelf'>;
+  current: () => boolean;
+  open: (shelf: ReadShelf) => void;
+  remember: (status: string) => void;
+}): { status: string; show(): void } {
+  const { content, native, current, open, remember } = options;
+  const doc = content.ownerDocument;
+  let busy = false;
+
+  function announce(text: string) {
+    const answer = content.querySelector('#followed-companies-answer');
+    const status = content.querySelector('#followed-companies-status');
+    answer?.setAttribute('role', 'status');
+    answer?.setAttribute('aria-live', 'polite');
+    if (status) status.textContent = text;
+    remember(text);
+  }
+
+  function block(shelf: StoppedShelf, unanswered: boolean) {
+    return stoppedSaveBlock(doc, {
+      record: 'followed company',
+      state: states[shelf.status],
+      unanswered,
+      newerEntry: shelf.status === 'set_up_again' && shelf.newEntry,
+      press: (button, action) => { void press(shelf, button, action); },
+    });
+  }
+
+  function place(shown: ReturnType<typeof block>) {
+    content.querySelector('[data-followed-companies-workspace]')?.replaceChildren(...shown.elements);
+  }
+
+  async function press(shelf: StoppedShelf, button: HTMLButtonElement, action: StoppedAction) {
+    if (busy || !current()) return;
+    busy = true;
+    const label = button.textContent;
+    const held = holdStoppedAction(button, 'followed company', action, button.parentElement ?? undefined);
+    announce(held.status);
+    const notRun = await native.recover(action);
+    if (!current()) return;
+    if (notRun) {
+      busy = false;
+      button.textContent = label;
+      button.removeAttribute('aria-disabled');
+      announce(stillBusy);
+      if (held.ownsFocus()) button.focus();
+      return;
+    }
+    let next: CompanyShelf | null = null;
+    try { next = await native.readShelf(); } catch { /* The action stays offered. */ }
+    if (!current()) return;
+    busy = false;
+    const owns = held.ownsFocus();
+    const heading = content.querySelector<HTMLElement>('#followed-companies-heading');
+    if (next && next.status !== 'unavailable' && !isStoppedShelf(next)) {
+      content.querySelector('[data-followed-companies-workspace]')?.replaceChildren();
+      open(next);
+      announce(stoppedActionDone('followed company', states[shelf.status]));
+      if (owns) heading?.focus();
+      return;
+    }
+    // The same state, or none at all, leaves this action without an answer.
+    const unanswered = !next || next.status === 'unavailable' || next.status === shelf.status;
+    const shown = block(!unanswered && next && isStoppedShelf(next) ? next : shelf, unanswered);
+    place(shown);
+    announce(shown.status);
+    if (owns) (shown.button ?? heading)?.focus();
+  }
+
+  const first = block(options.shelf, false);
+  return { status: first.status, show: () => place(first) };
+}

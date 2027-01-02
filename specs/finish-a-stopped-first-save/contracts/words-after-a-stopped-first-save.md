@@ -1,6 +1,6 @@
 # Words after a stopped first save
 
-Followed companies, private notes and application reports are protected Linux stores. They never retry by themselves. Their pages use the same states and the same words, held in one page module, `src/stopped-first-save.ts`, with the same button handling, focus and announcement as the [set up of writing preferences](../../retain-applicant-writing-preferences/spec.md#set-up-writing-storage-for-a-confirmed-applicant). The pages must not word a state differently. Built for private notes and application reports; followed companies do not use it yet: see [tasks](../tasks.md).
+Followed companies, private notes and application reports are protected Linux stores. They never retry by themselves. Their pages use the same states and the same words, held in one page module, `src/stopped-first-save.ts`, with the same button handling, focus and announcement as the [set up of writing preferences](../../retain-applicant-writing-preferences/spec.md#set-up-writing-storage-for-a-confirmed-applicant). The pages must not word a state differently. All three pages use it.
 
 Opening a page, reading and **Check** write nothing in any state. An action is one deliberate press. It never carries words which were typed before the stop.
 

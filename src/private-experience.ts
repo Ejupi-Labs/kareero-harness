@@ -99,7 +99,12 @@ export function mountPrivateExperience(options: {
     protectActivation: (controls: ReadonlySet<EventTarget>, signal: AbortSignal) =>
       CaptureEditorActivation | void;
   };
-}): { dispose(): void; mayLeave(): boolean } {
+}): {
+  dispose(): void;
+  mayLeave(): boolean;
+  /** What closing would drop: words which were typed and not saved, or a change without an answer. */
+  closing(): 'unsaved' | 'unconfirmed' | null;
+} {
   const { root, target, employer, port, current, ordinary } = options;
   const doc = root.ownerDocument;
   const section = document.createElement('section');
@@ -572,6 +577,10 @@ export function mountPrivateExperience(options: {
   render();
   return {
     dispose,
+    closing() {
+      if (pending || active === 'save' || active === 'remove') return 'unconfirmed';
+      return dirty() ? 'unsaved' : null;
+    },
     mayLeave() {
       if (!live()) return true;
       if (active && !(ordinary && active === 'open' && !dirty() && !pending)) return false;

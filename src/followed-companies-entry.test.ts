@@ -107,8 +107,8 @@ it('opens and returns to a fresh Direct parent without a second saved-goal open'
   await vi.waitFor(() => expect(status()).toBe('Saved company records are unavailable.'));
   expect(document.activeElement).toBe(back);
   expect(root.querySelector('main')?.textContent).not.toContain('No followed companies');
-  await vi.waitFor(() => expect(root.querySelector('[data-followed-companies-workspace]')?.textContent)
-    .toContain('If Kareero was closed during your first follow, followed companies can stay unavailable in this version.'));
+  // Nothing can be established, so nothing is offered or claimed.
+  expect(root.querySelector('[data-followed-companies-workspace]')?.textContent).toBe('');
 
   back.click();
   expect(document.activeElement).toBe(action('open-followed-companies'));
@@ -2814,8 +2814,10 @@ it('asks before leaving an unconfirmed follow and keeps it unconfirmed when the 
   back.click();
   expect(document.activeElement?.textContent).toBe('Leave without saving?');
   expect(root.querySelector('[data-company-unsaved-copy]')?.textContent).toContain('If the company was saved');
-  companyButton('Keep writing').click();
-  expect(document.activeElement).toBe(reasonField);
+  // The fields are held for the attempt, so the button does not offer writing.
+  expect(() => companyButton('Keep writing')).toThrow();
+  companyButton('Stay here').click();
+  expect(document.activeElement).toBe(companyButton('Check this follow'));
   expect(reasonField.readOnly).toBe(true);
   expect(root.textContent).toContain('The follow is unconfirmed');
   expect(root.textContent).not.toContain('Not saved.');
@@ -2983,8 +2985,9 @@ it('still asks for a reason which an already followed company did not record', a
   await vi.waitFor(() => expect(root.textContent).toContain('Already followed for this goal.'));
   expect(asked.hidden).toBe(false);
   expect(asked.querySelector('[data-company-unsaved-copy]')?.textContent).toBe('Your reason for following and the page address you typed will be cleared.');
-  companyButton('Keep writing').click();
-  expect(document.activeElement).toBe(reasonField);
+  expect(() => companyButton('Keep writing')).toThrow();
+  companyButton('Stay here').click();
+  expect(document.activeElement).toBe(companyButton('View saved company'));
   companyButton('Go back to the list').click();
   expect(asked.hidden).toBe(false);
   expect(reasonField.isConnected).toBe(true);
@@ -4180,7 +4183,10 @@ it.each(['save', 'check'] as const)('retires the ordinary private company note a
   expect(root.querySelector('.private-experience')).toBeNull();
   expect(root.querySelector('[data-company-current-source]')).toBeNull();
   expect(root.textContent).not.toContain(text);
-  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+  // The page says that the typed note is gone, and focus lands on that.
+  expect(closedNote()).toBe('Kareero can no longer show this company. Kareero could not confirm the change to your '
+    + 'private note and removed what you typed from this page. Open this goal again to continue.');
+  expect(document.activeElement).toBe(root.querySelector('[data-company-closed-note]'));
   expect(actions).toEqual(loss === 'save' ? ['open-company', 'save'] : ['open-company', 'save', 'check']);
 });
 
@@ -5852,3 +5858,239 @@ it.each(['preparation', 'read'] as const)(
     expect(draftPanel().querySelector('[data-open-stage="editing"]')!.hasAttribute('hidden')).toBe(true);
     expect(draftSaid()).not.toContain('still here');
   });
+
+const stoppedPanel = () => root.querySelector<HTMLElement>('[data-followed-companies-workspace]')!;
+const stoppedButtons = () => [...stoppedPanel().querySelectorAll('button')].map(button => button.textContent);
+const stoppedText = () => [...stoppedPanel().querySelectorAll('p')].map(paragraph => paragraph.textContent);
+const companiesHeading = () => root.querySelector('#followed-companies-heading');
+const setUpText = 'The first save did not finish, and Kareero found no saved followed company for this profile. '
+  + 'Setting up again prepares empty storage on this computer. You can then enter it again. Nothing already saved is changed.';
+const olderVersionWarning = 'An earlier version of Kareero cannot open this Career profile afterwards.';
+
+async function openStopped(shelf: () => unknown, act: () => unknown = () => null) {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === 'read_followed_companies_shelf') return shelf();
+    if (command === 'set_up_followed_companies_again' || command === 'finish_followed_companies_save') return act();
+    return nativeCompanyRoute(command);
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(stoppedText().length).toBeGreaterThan(0));
+  const sent = () => call.mock.calls.map(([name]) => name)
+    .filter(name => name === 'set_up_followed_companies_again' || name === 'finish_followed_companies_save');
+  return { call, sent };
+}
+
+it.each([
+  { shelf: { status: 'set_up_again', newEntry: true }, text: [setUpText, olderVersionWarning],
+    button: ['Set up followed companies again'], line: 'The first save did not finish.' },
+  { shelf: { status: 'set_up_again', newEntry: false }, text: [setUpText],
+    button: ['Set up followed companies again'], line: 'The first save did not finish.' },
+  { shelf: { status: 'unfinished_first_follow' }, text: ['Your first company was saved, but the list was not finished. '
+    + 'Finishing makes your followed companies available again and does not follow the company a second time. '
+    + 'It is listed under the goal where you followed it.'],
+  button: ['Finish the interrupted save'], line: 'A save did not finish.' },
+  { shelf: { status: 'unfinished_save' }, text: ['Kareero stopped while saving. The last change is not confirmed as saved. '
+    + 'Your earlier records are unavailable until that save is finished.'],
+  button: ['Finish the interrupted save'], line: 'A save did not finish.' },
+  { shelf: { status: 'unusable' }, text: ['Kareero found storage for this record that it cannot use. It was left unchanged.'],
+    button: [], line: 'Followed companies cannot be used.' },
+])('says a stopped list as $shelf.status and writes nothing', async ({ shelf, text, button, line }) => {
+  const { call, sent } = await openStopped(() => shelf);
+  expect(stoppedText()).toEqual(text);
+  expect(stoppedButtons()).toEqual(button);
+  expect(status()).toBe(line);
+  expect(sent()).toEqual([]);
+  expect(call.mock.calls.map(([name]) => name).filter(name => name !== 'open_saved_goal_entry'))
+    .toEqual(['enter_followed_companies', 'read_followed_companies_shelf']);
+});
+
+it('sets up once, announces it and shows the empty list with focus on the heading', async () => {
+  const answer = deferred<unknown>();
+  let shelf: unknown = { status: 'set_up_again', newEntry: true };
+  const { call, sent } = await openStopped(() => shelf, () => answer.promise);
+  const button = companyButton('Set up followed companies again');
+  button.focus();
+  button.click();
+  button.click();
+  expect(button.textContent).toBe('Setting up followed companies again…');
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  expect(status()).toBe('Setting up followed companies again…');
+  expect(root.querySelector('#followed-companies-answer')?.getAttribute('aria-live')).toBe('polite');
+  await vi.waitFor(() => expect(sent()).toEqual(['set_up_followed_companies_again']));
+  expect(call).toHaveBeenCalledWith('set_up_followed_companies_again', entryInput(id(3)));
+  shelf = { status: 'empty' };
+  answer.resolve(null);
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are set up again.'));
+  expect(companyButton('Follow a company')).toBeTruthy();
+  expect(root.textContent).not.toContain(setUpText);
+  expect(document.activeElement).toBe(companiesHeading());
+});
+
+it('keeps the state and its button when the turn of a set up did not come', async () => {
+  const { sent } = await openStopped(() => ({ status: 'set_up_again', newEntry: false }), () => Promise.reject('busy'));
+  const button = companyButton('Set up followed companies again');
+  button.focus();
+  button.click();
+  await vi.waitFor(() => expect(status()).toBe(
+    'Kareero was still busy with your previous step, so this one was not started. Try again in a moment.'));
+  expect(companyButton('Set up followed companies again')).toBe(button);
+  expect(button.getAttribute('aria-disabled')).toBeNull();
+  expect(document.activeElement).toBe(button);
+  button.click();
+  await vi.waitFor(() => expect(sent()).toHaveLength(2));
+});
+
+it.each([
+  { state: { status: 'set_up_again', newEntry: true }, press: 'Set up followed companies again',
+    unanswered: 'Kareero could not confirm the setup. You can try again.', line: 'Setup is not confirmed.',
+    done: 'Followed companies are set up again.' },
+  { state: { status: 'unfinished_first_follow' }, press: 'Finish the interrupted save',
+    unanswered: 'Kareero could not confirm that the save was finished. You can try again.',
+    line: 'The finished save is not confirmed.', done: 'The interrupted save is finished.' },
+  { state: { status: 'unfinished_save' }, press: 'Finish the interrupted save',
+    unanswered: 'Kareero could not confirm that the save was finished. You can try again.',
+    line: 'The finished save is not confirmed.',
+    done: 'Your earlier records are available again. The change you were saving was not saved. Enter it again.' },
+])('offers the action of $state.status again without an answer, then says what is back', async ({ state, press, unanswered, line, done }) => {
+  let shelf: unknown = state;
+  let answered = false;
+  const { sent } = await openStopped(() => shelf, () => answered ? null : Promise.reject(new Error('No response')));
+  companyButton(press).focus();
+  companyButton(press).click();
+  await vi.waitFor(() => expect(status()).toBe(line));
+  expect(stoppedText()[0]).toBe(unanswered);
+  expect(document.activeElement).toBe(companyButton(press));
+  answered = true;
+  shelf = { status: 'available', companies: [railCompany] };
+  companyButton(press).click();
+  await vi.waitFor(() => expect(status()).toBe(done));
+  expect(sent()).toHaveLength(2);
+  expect(root.querySelector(`[data-company-row="${railCompany.company}"]`)).toBeTruthy();
+});
+
+it('removes a stopped state and its button when the visit is withdrawn during the action', async () => {
+  await openStopped(() => ({ status: 'set_up_again', newEntry: true }), () => Promise.reject('stale_parent'));
+  companyButton('Set up followed companies again').focus();
+  companyButton('Set up followed companies again').click();
+  await vi.waitFor(() => expect(status()).toBe('Followed companies are unavailable for this goal.'));
+  expect(stoppedPanel().childElementCount).toBe(0);
+  expect(document.activeElement).toBe(action('back-from-followed-companies'));
+});
+
+const typedReason = () => root.querySelector('[data-company-typed-reason]');
+
+async function followAnAlreadyFollowed(reason: string) {
+  const call = vi.fn<Invoke>(async command => {
+    switch (command) {
+      case 'read_followed_companies_shelf': return { status: 'empty' };
+      case 'review_company_source': return { review: id(22), goal: goal.title, firstUse: false, source };
+      case 'submit_company_follow': return { status: 'already_followed', company: railCompany };
+      case 'read_followed_company': return beforeOfficialCheck;
+      case 'retire_company_review': return null;
+      case 'retire_company_evidence': return null;
+      default: return nativeCompanyRoute(command);
+    }
+  });
+  await openUnconfirmedCompanyFollow(call, reason, 'Go back to the list');
+  await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')).toBeTruthy());
+}
+
+it('shows a reason which an already followed company did not keep beside the saved one and asks before it goes', async () => {
+  await followAnAlreadyFollowed('Another rail reason');
+  expect(typedReason()?.querySelector('h3')?.textContent).toBe('The reason you just typed (not saved)');
+  expect(typedReason()?.querySelector('p')?.textContent).toBe('Another rail reason');
+  expect(root.querySelector('[data-company-reason]')?.textContent).toBe(beforeOfficialCheck.reason);
+  const asked = root.querySelector<HTMLElement>('[data-company-unsaved]')!;
+  companyButton('Go back to the list').click();
+  expect(asked.hidden).toBe(false);
+  expect(document.activeElement?.textContent).toBe('Leave without saving?');
+  companyButton('Stay here').click();
+  expect(asked.hidden).toBe(true);
+  expect(document.activeElement?.id).toBe('company-detail-heading');
+  action('back-from-followed-companies').click();
+  expect(asked.hidden).toBe(false);
+  expect(typedReason()).toBeTruthy();
+  companyButton('Discard reason').click();
+  expect(typedReason()).toBeNull();
+  expect(document.activeElement).toBe(root.querySelector(`[data-company-row="${railCompany.company}"]`));
+});
+
+it('says nothing about a reason which equals the saved one', async () => {
+  await followAnAlreadyFollowed(beforeOfficialCheck.reason);
+  expect(typedReason()).toBeNull();
+  companyButton('Go back to the list').click();
+  expect(root.querySelector('[data-company-action="open-form"]')).toBeTruthy();
+});
+
+it.each([
+  { command: 'review_company_source', press: 'Look up official source', unsettled: false,
+    message: 'Kareero can no longer show this company. Your reason for following was not saved. Copy it now if you want to keep it. Then open this goal again.' },
+  { command: 'submit_company_follow', press: 'Follow company', unsettled: true,
+    message: 'Kareero can no longer show this company and could not confirm whether it was followed. Copy your reason now if you want to keep it. Then open this goal again. If the company was followed, Followed companies lists it.' },
+])('keeps a typed reason when the visit closes during $command', async ({ command: withdrawn, press, unsettled, message }) => {
+  const call = vi.fn<Invoke>(async command => {
+    if (command === withdrawn) throw 'stale_parent';
+    if (command === 'read_followed_companies_shelf') return { status: 'empty' };
+    if (command === 'review_company_source') return { review: id(22), goal: goal.title, firstUse: false, source };
+    if (command === 'retire_company_review') return null;
+    return nativeCompanyRoute(command);
+  });
+  await openSavedGoal(call);
+  action('open-followed-companies').click();
+  await vi.waitFor(() => expect(companyButton('Follow a company')).toBeTruthy());
+  companyButton('Follow a company').click();
+  companyField<HTMLInputElement>('Official company page', source.sourceUrl);
+  companyField<HTMLTextAreaElement>('Why you follow', 'Rail opportunities');
+  if (press === 'Follow company') {
+    companyButton('Look up official source').click();
+    await vi.waitFor(() => expect(companyButton(press).getAttribute('aria-disabled')).not.toBe('true'));
+  }
+  companyButton(press).focus();
+  companyButton(press).click();
+  await vi.waitFor(() => expect(closedNote()).toBe(message));
+  const field = closedWords()!;
+  expect(field.value).toBe('Rail opportunities');
+  expect(field.readOnly).toBe(true);
+  expect(document.activeElement).toBe(field);
+  expect([field.selectionStart, field.selectionEnd]).toEqual([0, field.value.length]);
+  action('back-from-followed-companies').click();
+  expect(root.querySelector<HTMLElement>('[data-company-closed-discard]')!.hidden).toBe(false);
+  expect(root.querySelector('[data-company-closed-discard]')?.textContent)
+    .toContain(unsettled ? 'If the company was followed, it stays followed.' : 'was not saved and will be cleared');
+  clickCompany('Discard local changes');
+  expect(closedWords()).toBeNull();
+  expect(closedNote()).toBe('Your reason was cleared. Open this goal again to continue.');
+});
+
+it.each([
+  { during: 'typing', removed: 'Your unsaved private note was removed.' },
+  { during: 'saving', removed: 'Kareero could not confirm the change to your private note and removed what you typed from this page.' },
+])('says that a private note was removed when the visit closes while $during', async ({ during, removed }) => {
+  enableCompanyNotes();
+  const call = vi.fn<Invoke>(async (command, args) => {
+    if (command === 'read_followed_companies_shelf') return { status: 'available', companies: [railCompany] };
+    if (command === 'read_followed_company') return { ...beforeOfficialCheck, more: id(70) };
+    if (command === 'read_followed_company_history') throw 'stale_parent';
+    if (command === 'visit_company_note') {
+      if ((args?.input as { action: string }).action === 'save') throw 'stale_parent';
+      return { status: 'ready', editor: id(451), text: null };
+    }
+    if (command === 'retire_company_evidence') return null;
+    return nativeCompanyRoute(command);
+  });
+  await openCompanyDetail(call, railCompany, true);
+  await vi.waitFor(() => expect(companyButton('Open private note')).toBeTruthy());
+  pressPrivateNote('Open private note');
+  await vi.waitFor(() => expect(companyButton('Add note')).toBeTruthy());
+  pressPrivateNote('Add note');
+  companyField<HTMLTextAreaElement>('Your private note', 'A private line');
+  if (during === 'saving') pressPrivateNote('Save note');
+  else clickCompany('Load earlier observations');
+  await vi.waitFor(() => expect(closedNote()).toBe(
+    'Kareero can no longer show this company. ' + removed + ' Open this goal again to continue.'));
+  expect(root.textContent).not.toContain('A private line');
+  expect(closedWords()).toBeNull();
+  action('back-from-followed-companies').click();
+  expect(root.querySelector('[data-company-closed-note]')).toBeNull();
+});

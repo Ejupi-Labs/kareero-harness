@@ -37,11 +37,9 @@ Every event repeats and matches all earlier established fields; only the indicat
 | 6 `journal_created` | Establish inactive journal witness and derived store schema/scope | Registry may still be `provisioning` with null pair fields, or exactly `ready`, `chain_head=H6`, with matching all witnesses/schema/scope after actual close. Company held until 7. |
 | 7 `ready` | Appended only after actual supported company schema and initial native Follow/provision settlement plus original registry Ready commit and close | Registry must be exact `ready` with head H6, all repeated fields identical. Then and only then, and only if actual pair reads verify, project the authorized current-goal shelf. No additional event in v1. |
 
-EOF after a complete valid prefix of events is a recognized interrupted lifecycle, not absent. What the person may then do is in [finish or set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) (not built yet). Any missing, contradictory or unsupported correlation is company unavailable. A base-only registry and no extension is unattested. A later successful joint transition that retains a prior exact matching lifecycle may complete only its own recorded intent through the independently reviewed T003B owner. T003A never appends frames, repairs, generates hashes for a new grant, advances an attempt or initializes the registry or pair.
+EOF after a complete valid prefix of events is a recognized interrupted lifecycle, not absent. What the person may then do is in [finish or set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow). Any missing, contradictory or unsupported correlation is company unavailable. A base-only registry and no extension is unattested. A later successful joint transition that retains a prior exact matching lifecycle may complete only its own recorded intent through the independently reviewed T003B owner. T003A never appends frames, repairs, generates hashes for a new grant, advances an attempt or initializes the registry or pair.
 
 ## Set up again entry, version 2
-
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). Until then this entry is an unknown event and the protected results are held.
 
 This entry amends the sequence above. It is appended only by the person's [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow), after entry 3, 4, 5 or 6 of an attempt. It has the same framing, field order and canonical encoding as a version 1 entry.
 
@@ -222,7 +220,7 @@ T002 implements the actual passive command as owner-only with storage unavailabl
 
 ### Statuses after a stopped first follow
 
-Not built yet: see [tasks](../../finish-a-stopped-first-save/tasks.md). These statuses are added to the closed set above. No other field, identity or physical fact is returned.
+These statuses are added to the closed set above. No other field, identity or physical fact is returned.
 
 - `{"status":"set_up_again","newEntry":true}` when [set up again](followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) is offered. `newEntry` is true when the action appends `set_up_again`, so that the page warns about earlier versions. It is false after entry 1, and when the entry is already there and the action only completes the row.
 - `{"status":"unfinished_first_follow"}` when the first company is saved and the list can be finished.

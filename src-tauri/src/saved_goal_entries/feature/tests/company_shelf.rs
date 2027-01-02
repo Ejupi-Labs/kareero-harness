@@ -45,6 +45,71 @@ fn company_shelf_requires_exact_main_caller_and_envelope() {
     );
 }
 
+/// Read the shelf through the registered main IPC, then press one action of a
+/// stopped list and read it again. Without an action the shelf is read once.
+pub(crate) fn company_shelf_and_action(
+    issuer: &dyn ApplicantAuthority,
+    goal: Uuid,
+    action: Option<&str>,
+) -> (
+    serde_json::Value,
+    Option<(Result<(), serde_json::Value>, serde_json::Value)>,
+) {
+    use serde_json::{Value, json};
+    use tauri::{
+        WebviewUrl, WebviewWindowBuilder,
+        ipc::{CallbackFn, InvokeBody},
+        test::{INVOKE_KEY, get_ipc_response, mock_builder},
+        webview::InvokeRequest,
+    };
+    let entries = Arc::new(Entries::default());
+    let app = mock_builder()
+        .manage(Arc::clone(&entries))
+        .invoke_handler(tauri::generate_handler![
+            read_followed_companies_shelf,
+            set_up_followed_companies_again,
+            finish_followed_companies_save
+        ])
+        .build(tauri::generate_context!())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
+        .build()
+        .unwrap();
+    let caller = Caller::from_window(&main).unwrap();
+    let parent = entries.begin_open().unwrap();
+    entries
+        .accept_goal_with_applicant(&caller, parent, goal, Some(issuer))
+        .unwrap();
+    let child = entries
+        .change_feature(
+            &caller,
+            parent,
+            SavedGoalFeature::FollowedCompanies,
+            false,
+            issuer,
+        )
+        .unwrap();
+    let invoke = |command: &str| {
+        get_ipc_response(
+            &main,
+            InvokeRequest {
+                cmd: command.into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(json!({"input": {"entry": child}})),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|body| body.deserialize::<Value>().unwrap())
+    };
+    let shelf = || invoke("read_followed_companies_shelf").unwrap();
+    let before = shelf();
+    let acted = action.map(|command| (invoke(command).map(|_| ()), shelf()));
+    (before, acted)
+}
+
 /// Drive the actual passive command through its registered local main IPC
 /// under the ordinary synthetic first owner and exact current saved goal.
 pub(crate) fn assert_company_shelf_wire(

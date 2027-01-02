@@ -3,7 +3,6 @@ import { verifiedOpeningActivationKey } from './verified-openings';
 export const companyOpeningStatus = 'Opening followed companies…';
 export const companyRecordsUnavailable = 'Saved company records are unavailable.';
 export const companyEntryUnavailable = 'Followed companies are unavailable for this goal.';
-export const stoppedFirstFollowNotice = 'If Kareero was closed during your first follow, followed companies can stay unavailable in this version. Nothing saved is removed.';
 
 export type FollowedCompaniesOpener = { control: HTMLButtonElement; wrapper: HTMLElement };
 

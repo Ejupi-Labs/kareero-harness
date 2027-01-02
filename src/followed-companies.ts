@@ -118,7 +118,7 @@ function messageFor(result: Exclude<CompanyFollowResult, { status: 'unconfirmed'
  * move focus only while the original activation still owns it. */
 export function mountFollowedCompanies(
   host: HTMLElement,
-  initial: Exclude<CompanyShelf, { status: 'unavailable' }>,
+  initial: Extract<CompanyShelf, { status: 'first_review' | 'empty' | 'available' }>,
   native: FollowedCompaniesNative,
   goalTitle: string,
   current: () => boolean,
@@ -136,7 +136,11 @@ export function mountFollowedCompanies(
   let privateNote: ReturnType<typeof mountPrivateExperience> | undefined;
   let openApplication: ReturnType<typeof mountOpenApplication> | undefined;
   let priorityVisit: { panel: ReturnType<typeof mountCompanyPriorities>; back: () => void } | undefined;
-  let followForm: { mayLeave(): boolean } | undefined;
+  /** Words of the follow form, or typed there and not saved, which the page still holds. */
+  let followForm: {
+    mayLeave(): boolean;
+    closing?(): { reason: string; unsettled: boolean } | undefined;
+  } | undefined;
 
   function mayLeave() {
     if (priorityVisit && !priorityVisit.panel.mayLeave()) {
@@ -399,6 +403,8 @@ export function mountFollowedCompanies(
           : typedReason ? 'Your reason for following and the page address you typed will be cleared.'
             : 'The page address you typed will be cleared.';
       control('discard').textContent = typedReason ? 'Discard reason' : 'Discard address';
+      // Held fields cannot be written in, so the button says what it does.
+      control('keep').textContent = frozenReason === null ? 'Keep writing' : 'Stay here';
     }
     // A company which was already followed keeps its first reason, so only a
     // save records what is in the fields.
@@ -412,6 +418,11 @@ export function mountFollowedCompanies(
         unsaved.hidden = false;
         host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
         return false;
+      },
+      closing() {
+        return unrecorded() && reason.value.trim()
+          ? { reason: reason.value, unsettled: frozenReason !== null && !notSaved && !committed }
+          : undefined;
       },
     };
     followForm = visit;
@@ -577,16 +588,19 @@ export function mountFollowedCompanies(
         remember(result.company);
         announce(messageFor(result));
         update();
-        if (canMove) openCompany(result.company, messageFor(result));
+        if (canMove) openCompany(result.company, messageFor(result), unsavedReason());
       }
     }
+
+    // A company which was already followed keeps its first reason.
+    const unsavedReason = () => committed?.status === 'already_followed' ? reason.value : undefined;
 
     const lookup = listen('lookup', signal, lookupSource);
     const submit = listen('submit', signal, (trigger, event) => { void save(trigger, 'submit', event); });
     const check = listen('check', signal, trigger => { void save(trigger, 'check'); });
     const retry = listen('retry', signal, trigger => { void save(trigger, 'retry'); });
     const showSaved = listen('view', signal, () => {
-      if (committed) openCompany(committed.company, messageFor(committed));
+      if (committed) openCompany(committed.company, messageFor(committed), unsavedReason());
     });
     function leaveForm() {
       discardReview();
@@ -596,6 +610,11 @@ export function mountFollowedCompanies(
     listen('back', signal, () => { if (mayLeave()) leaveForm(); });
     const keep = listen('keep', signal, (trigger, event) => {
       unsaved.hidden = true;
+      if (frozenReason !== null) {
+        const next = [showSaved, retry, check, submit].find(button => !button.hidden);
+        if (next) focusWorkspaceControl(next, confirmation);
+        return;
+      }
       if (!reason.value.trim()) { url.focus(); return; }
       reason.focus();
       captureFollowActivation(trigger, event)?.(reason);
@@ -629,7 +648,7 @@ export function mountFollowedCompanies(
     url.focus();
   }
 
-  function openCompany(company: CompanySummary, outcome?: string) {
+  function openCompany(company: CompanySummary, outcome?: string, typedReason?: string) {
     const { active, signal } = begin(`
       <section class="company-pane" aria-label="Saved company details" aria-busy="true">
         <h2 id="company-detail-heading" tabindex="-1" aria-label="${escapeHtml(companyIdentity(company))}">${escapeHtml(company.name)}</h2>
@@ -637,6 +656,18 @@ export function mountFollowedCompanies(
         ${outcome ? `<p class="success">${escapeHtml(outcome)}</p>` : ''}
         <p data-company-note role="status" aria-live="polite" aria-atomic="true">Reading saved company evidence…</p>
         <div class="actions">${companyButton('Go back to the list', 'back')}</div>
+        ${typedReason ? `<section class="company-reason" data-company-typed-reason>
+          <h3>The reason you just typed (not saved)</h3>
+          <p class="company-exact-text" dir="auto">${escapeHtml(typedReason)}</p>
+        </section>
+        <section data-company-unsaved aria-labelledby="company-unsaved-heading" hidden>
+          <h3 id="company-unsaved-heading" tabindex="-1">Leave without saving?</h3>
+          <p>The reason you just typed will be cleared. The earlier reason stays.</p>
+          <div class="actions">
+            ${companyButton('Stay here', 'keep')}
+            ${companyButton('Discard reason', 'discard')}
+          </div>
+        </section>` : ''}
         <div data-company-detail></div>
         ${exclusionPort ? '<div data-company-exclusion-review></div>' : ''}
         <p class="company-source-notice" data-company-source-note role="status" aria-live="polite" aria-atomic="true"></p>
@@ -648,6 +679,31 @@ export function mountFollowedCompanies(
     const detail = find('detail');
     const sourceNotice = find('source-note');
     const identity = companyIdentity(company);
+    let typed = typedReason || undefined;
+    function forgetTyped() {
+      typed = undefined;
+      host.querySelector('[data-company-typed-reason]')?.remove();
+      host.querySelector('[data-company-unsaved]')?.remove();
+    }
+    if (typed) {
+      const unsaved = find('unsaved');
+      const visit = {
+        mayLeave() {
+          if (disposed || !typed) return true;
+          unsaved.hidden = false;
+          host.querySelector<HTMLElement>('#company-unsaved-heading')!.focus();
+          return false;
+        },
+        closing: () => typed ? { reason: typed, unsettled: false } : undefined,
+      };
+      followForm = visit;
+      signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
+      listen('keep', signal, () => {
+        unsaved.hidden = true;
+        host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
+      });
+      listen('discard', signal, () => { forgetTyped(); returnToList(company); });
+    }
     // Keep ownership of a held press when a local reread replaces the buttons.
     const sourceActions = new Set<EventTarget>();
     if (priorities || native.officialCompanyChecks || native.officialCompanyWebsites || openApplicationPort) {
@@ -1183,6 +1239,8 @@ export function mountFollowedCompanies(
 
     void readDetail().then(value => {
       if (!active()) return;
+      // The saved reason says the same, so nothing would be lost.
+      if (value && value.reason === typed) forgetTyped();
       if (value) showDetail(value);
       note.closest('.company-pane')?.removeAttribute('aria-busy');
       note.textContent = value ? `Saved details for ${identity}.` : 'The saved company evidence is unavailable.';
@@ -1191,31 +1249,62 @@ export function mountFollowedCompanies(
 
   /** Removes everything read from a closed visit. True when a view stays
    * instead, which keeps the words that were not saved, or not confirmed as
-   * saved, until the person leaves. */
+   * saved, until the person leaves, or says that a private note was removed. */
   function close(focus: boolean) {
-    const kept = openApplication?.closing();
-    if (!kept) return false;
-    let words = kept.introduction;
-    const message = words === undefined
+    const draft = openApplication?.closing();
+    const follow = followForm?.closing?.();
+    const lostNote = privateNote?.closing();
+    if (!draft && !follow && !lostNote) return false;
+    const introduction = draft?.introduction;
+    const kept: { id: string; label: string; words: string }[] = [];
+    if (introduction !== undefined) {
+      kept.push({ id: 'company-closed-introduction', words: introduction,
+        label: draft!.unsettled ? 'Your introduction' : 'Your introduction (not saved)' });
+    }
+    if (follow) {
+      kept.push({ id: 'company-closed-reason', words: follow.reason,
+        label: follow.unsettled ? 'Your reason for following' : 'Your reason for following (not saved)' });
+    }
+    const gone = 'Kareero can no longer show this company';
+    let message = '';
+    let leaving = '';
+    if (introduction !== undefined) {
+      message = draft!.unsettled
+        ? gone + ' and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.'
+        : gone + '. Your introduction was not saved. Copy it now if you want to keep it. ' +
+          (draft!.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
+      leaving = draft!.unsettled
+        ? 'This clears your introduction from this page. Any draft already saved stays in Saved drafts.'
+        : 'Your introduction was not saved and will be cleared.';
+      if (follow) {
+        message += ' Your reason for following is kept here too, and was not saved.';
+        leaving += ' Your reason for following will be cleared too.';
+      }
+    } else if (follow) {
+      message = follow.unsettled
+        ? gone + ' and could not confirm whether it was followed. Copy your reason now if you want to keep it. Then open this goal again. If the company was followed, Followed companies lists it.'
+        : gone + '. Your reason for following was not saved. Copy it now if you want to keep it. Then open this goal again.';
+      leaving = follow.unsettled
+        ? 'This clears your reason from this page. If the company was followed, it stays followed.'
+        : 'Your reason for following was not saved and will be cleared.';
+    } else if (draft) {
       // Without words, only a preparation was refused.
-      ? 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.'
-      : kept.unsettled
-        ? 'Kareero can no longer show this company and could not confirm whether your draft was saved. Copy your introduction now if you want to keep it. Then open this goal again. If the draft was saved, Saved drafts lists it.'
-        : 'Kareero can no longer show this company. Your introduction was not saved. Copy it now if you want to keep it. ' +
-          (kept.short ? 'Then close some programs and open this goal again.' : 'Then open this goal again.');
-    const label = kept.unsettled ? 'Your introduction' : 'Your introduction (not saved)';
-    const leaving = kept.unsettled
-      ? 'This clears your introduction from this page. Any draft already saved stays in Saved drafts.'
-      : 'Your introduction was not saved and will be cleared.';
+      message = 'Kareero cannot keep watch over your files right now, because the programs which are open use up what your computer allows. Close some programs, then open this goal again.';
+    }
+    if (lostNote) {
+      const removed = lostNote === 'unsaved' ? 'Your unsaved private note was removed.'
+        : 'Kareero could not confirm the change to your private note and removed what you typed from this page.';
+      message = message ? message + ' ' + removed : gone + '. ' + removed + ' Open this goal again to continue.';
+    }
     const { signal } = begin(`
-      <section class="company-pane" aria-label="Open application">
+      <section class="company-pane" aria-label="${draft ? 'Open application' : 'Saved company'}">
         <p id="company-closed-note" tabindex="-1" data-company-closed-note role="status" aria-atomic="true">${message}</p>
-        ${words === undefined ? '' : `<div class="field" data-company-closed-words>
-          <label for="company-closed-introduction">${label}</label>
-          <textarea id="company-closed-introduction" rows="8" readonly dir="auto" aria-describedby="company-closed-note"></textarea>
-        </div>`}
+        ${kept.map(field => `<div class="field" data-company-closed-words>
+          <label for="${field.id}">${field.label}</label>
+          <textarea id="${field.id}" rows="8" readonly dir="auto" aria-describedby="company-closed-note"></textarea>
+        </div>`).join('')}
         <section data-company-closed-discard aria-labelledby="company-closed-heading" hidden>
-          <h3 id="company-closed-heading" tabindex="-1">Leave this draft?</h3>
+          <h3 id="company-closed-heading" tabindex="-1">${introduction !== undefined ? 'Leave this draft?' : 'Leave without saving?'}</h3>
           <p>${leaving}</p>
           <div class="actions">
             ${companyButton('Keep working', 'keep')}
@@ -1224,17 +1313,18 @@ export function mountFollowedCompanies(
         </section>
       </section>`);
     const note = find('closed-note');
-    const field = host.querySelector<HTMLTextAreaElement>('textarea');
-    if (field) field.value = words!;
+    for (const field of kept) host.querySelector<HTMLTextAreaElement>('#' + field.id)!.value = field.words;
     const selectWords = () => {
+      const field = host.querySelector<HTMLTextAreaElement>('textarea');
       if (!field) { note.focus(); return; }
       field.focus();
       field.select();
     };
     const discard = find('closed-discard');
+    let holding = kept.length > 0;
     const visit = {
       mayLeave() {
-        if (disposed || words === undefined) return true;
+        if (disposed || !holding) return true;
         discard.hidden = false;
         host.querySelector<HTMLElement>('#company-closed-heading')!.focus();
         return false;
@@ -1244,10 +1334,11 @@ export function mountFollowedCompanies(
     signal.addEventListener('abort', () => { if (followForm === visit) followForm = undefined; }, { once: true });
     listen('keep', signal, () => { discard.hidden = true; selectWords(); });
     listen('discard', signal, () => {
-      words = undefined;
+      holding = false;
       discard.hidden = true;
-      find('closed-words').remove();
-      note.textContent = 'Your introduction was cleared. Open this goal again to continue.';
+      for (const words of host.querySelectorAll('[data-company-closed-words]')) words.remove();
+      const cleared = kept.length > 1 ? 'Your words were' : follow ? 'Your reason was' : 'Your introduction was';
+      note.textContent = cleared + ' cleared. Open this goal again to continue.';
       note.focus();
     });
     if (focus) selectWords();

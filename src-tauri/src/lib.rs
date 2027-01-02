@@ -799,6 +799,10 @@ pub fn run() {
             saved_goal_entries::enter_followed_companies,
             saved_goal_entries::read_followed_companies_shelf,
             #[cfg(target_os = "linux")]
+            saved_goal_entries::set_up_followed_companies_again,
+            #[cfg(target_os = "linux")]
+            saved_goal_entries::finish_followed_companies_save,
+            #[cfg(target_os = "linux")]
             saved_goal_entries::read_followed_company,
             #[cfg(target_os = "linux")]
             saved_goal_entries::read_followed_company_history,

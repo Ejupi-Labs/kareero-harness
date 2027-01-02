@@ -185,6 +185,28 @@ fn recorded_original(
     Ok(digest == original.provisioning_intent)
 }
 
+/// Confirm that the list holds exactly the one save for which its first
+/// provisioning was reserved, without the request which the person reviewed.
+pub(crate) fn confirm_recorded_first(rows: &PreparedRows<'_>, ready: &ReadyShelf) -> Result<()> {
+    let (request, goal, intent): (Vec<u8>, Vec<u8>, Vec<u8>) = rows.query_row(
+        "SELECT request,goal,intent_digest FROM followed_company_follow_outcomes
+         WHERE outcome='saved' AND length(intent_digest)=32
+           AND (SELECT count(*) FROM followed_company_follow_outcomes)=1
+           AND (SELECT count(*) FROM followed_company_follows)=1
+           AND (SELECT count(*) FROM followed_company_identities)=1
+           AND (SELECT count(*) FROM followed_company_observations)=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let goal = uuid(goal)?;
+    if !recorded_original(ready, goal, uuid(request)?, projection::digest(intent)?)?
+        || saved_companies(rows, ready, goal)?.len() != 1
+    {
+        return Err(PrivateStoreUnavailable);
+    }
+    Ok(())
+}
+
 /// The independent first provisioning authorizes a save, never a duplicate.
 /// Check once per scoped projection, including when a later request claims
 /// the same original reason and observation. The verified store caps the

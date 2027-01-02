@@ -43,6 +43,8 @@ On Windows there is one exception: in such a copy, you cannot replace the passwo
 
 **Following a company.** **Followed companies** opens on Linux only. In a saved goal, open it and choose **Follow a company**. A looked-up page can be followed for five minutes. If Kareero answers **Not saved**, your reason is still in the form: choose **Look up official source** again, then **Follow company**. If the follow is unconfirmed, choose **Check this follow** before you try anything else.
 
+**A follow which was interrupted.** If Kareero was closed while you followed your first company, **Followed companies** can offer **Set up followed companies again**, when nothing was saved, or **Finish the interrupted save**, when your company was saved. Setting up again can add an entry which earlier versions of Kareero do not know. An earlier version then cannot open this Career profile at all. Nothing is lost, and this version and later ones open it, so don't go back to an earlier version afterwards. The page says so beside the button when it applies.
+
 ## Search and apply from a goal
 
 1. In **Career profile**, confirm the facts you want to use. Open **Settings → Career documents → Choose a file**, select your CV or letter, check its filename and version, then choose **Import this file**. Importing keeps a copy on your device. For **Search online**, set up **Settings → Connections → AI API key** with an OpenAI project key and a model that supports web search through the Responses API. You can search, assess vacancies and prepare a local application packet before connecting Gmail.

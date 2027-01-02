@@ -21,6 +21,10 @@ const MAX_PAYLOAD: usize = 8192;
 const CHAIN_FRAME: &[u8] = b"kareero-company-lifecycle-frame-v1\0";
 const CHAIN_SEED: &[u8] = b"kareero-company-lifecycle-chain-v1\0";
 const STORE_SCOPE: &[u8] = b"kareero-followed-companies-store-v1\0";
+const SET_UP_AGAIN_INTENT: &[u8] = b"kareero-company-set-up-again-v1\0";
+// An entry which abandons an attempt and the five which a follow adds after it,
+// each at 4,096 bytes and its header.
+const ROOM_FOR_ANOTHER_ATTEMPT: usize = 6 * (4096 + 36);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Hex<const N: usize>(pub(super) [u8; N]);
@@ -76,6 +80,35 @@ enum Event {
     MainCreated,
     JournalCreated,
     Ready,
+    /// Version 2: abandons the attempt before it and begins the next.
+    SetUpAgain,
+}
+
+impl Event {
+    /// The position of this entry within one attempt.
+    fn stage(self) -> u8 {
+        match self {
+            Self::MigrationStarted => 1,
+            Self::MigrationSettled | Self::SetUpAgain => 2,
+            Self::ProvisioningStarted => 3,
+            Self::DirectoryCreated => 4,
+            Self::MainCreated => 5,
+            Self::JournalCreated => 6,
+            Self::Ready => 7,
+        }
+    }
+
+    fn may_follow(self, prior: Self) -> bool {
+        if self == Self::SetUpAgain {
+            return (3..=6).contains(&prior.stage());
+        }
+        // `Ready` ends the log, and an attempt never starts a second time.
+        self.stage() > 1 && self.stage() == prior.stage() + 1
+    }
+
+    fn begins_attempt(self) -> bool {
+        matches!(self, Self::MigrationStarted | Self::SetUpAgain)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -107,32 +140,22 @@ struct Frame {
 }
 
 impl Frame {
-    fn expected_event(seq: u8) -> Option<Event> {
-        [
-            Event::MigrationStarted,
-            Event::MigrationSettled,
-            Event::ProvisioningStarted,
-            Event::DirectoryCreated,
-            Event::MainCreated,
-            Event::JournalCreated,
-            Event::Ready,
-        ]
-        .get(usize::from(seq.checked_sub(1)?))
-        .copied()
-    }
-
     fn shape_is_supported(&self) -> bool {
-        let seq = self.seq;
+        let stage = self.event.stage();
+        let version = if self.event == Event::SetUpAgain {
+            2
+        } else {
+            1
+        };
         let witness_valid = |w: &ObjectWitness| (1..=128).contains(&w.handle.len());
-        self.version == 1
-            && Self::expected_event(seq) == Some(self.event)
-            && self.provisioning_operation.is_some() == (seq >= 3)
-            && self.provisioning_intent.is_some() == (seq >= 3)
-            && self.directory.is_some() == (seq >= 4)
-            && self.main.is_some() == (seq >= 5)
-            && self.journal.is_some() == (seq >= 6)
-            && self.store_schema == (seq >= 6).then_some(1)
-            && self.store_scope.is_some() == (seq >= 6)
+        self.version == version
+            && self.provisioning_operation.is_some() == (stage >= 3)
+            && self.provisioning_intent.is_some() == (stage >= 3)
+            && self.directory.is_some() == (stage >= 4)
+            && self.main.is_some() == (stage >= 5)
+            && self.journal.is_some() == (stage >= 6)
+            && self.store_schema == (stage >= 6).then_some(1)
+            && self.store_scope.is_some() == (stage >= 6)
             && witness_valid(&self.writing_root)
             && [&self.directory, &self.main, &self.journal]
                 .iter()
@@ -155,7 +178,7 @@ impl Frame {
         })
     }
 
-    fn continues(&self, prior: &Self) -> bool {
+    fn same_origin(&self, prior: &Self) -> bool {
         self.applicant == prior.applicant
             && self.enrollment == prior.enrollment
             && self.selection == prior.selection
@@ -165,6 +188,33 @@ impl Frame {
             && self.registry_scope == prior.registry_scope
             && self.writing_child == prior.writing_child
             && self.writing_root == prior.writing_root
+    }
+
+    /// The identifiers which this entry already uses.
+    fn identifiers(&self) -> impl Iterator<Item = Hex<16>> {
+        [self.namespace, self.migration_operation]
+            .into_iter()
+            .chain(self.provisioning_operation)
+    }
+
+    /// A new attempt keeps the origin, takes identifiers which no earlier
+    /// entry used and binds them to the entry it follows.
+    fn renews(&self, earlier: &[(Self, [u8; 32])]) -> bool {
+        self.namespace != self.migration_operation
+            && earlier
+                .last()
+                .is_some_and(|(prior, _)| self.same_origin(prior))
+            && earlier.iter().all(|(entry, _)| {
+                entry
+                    .identifiers()
+                    .all(|used| used != self.namespace && used != self.migration_operation)
+            })
+            && self.migration_intent
+                == set_up_intent(self.previous, self.namespace, self.migration_operation)
+    }
+
+    fn continues(&self, prior: &Self) -> bool {
+        self.same_origin(prior)
             && self.namespace == prior.namespace
             && self.migration_operation == prior.migration_operation
             && self.migration_intent == prior.migration_intent
@@ -193,6 +243,15 @@ impl Frame {
                 .store_scope
                 .is_none_or(|scope| self.store_scope == Some(scope))
     }
+}
+
+fn set_up_intent(previous: Hex<32>, namespace: Hex<16>, operation: Hex<16>) -> Hex<32> {
+    let mut digest = Sha256::new();
+    digest.update(SET_UP_AGAIN_INTENT);
+    digest.update(previous.0);
+    digest.update(namespace.0);
+    digest.update(operation.0);
+    Hex(digest.finalize().into())
 }
 
 /// A canonical internal chain remains only a format candidate until its first
@@ -224,6 +283,141 @@ impl Lifecycle {
         Hex(digest.finalize().into())
     }
 
+    /// Whether the last entry belongs to the applicant which holds the log.
+    pub(super) fn names_original(
+        &self,
+        original: &OriginalEnrollment,
+        original_control_digest: [u8; 32],
+        settlement_digest: [u8; 32],
+        registry_scope: [u8; 32],
+        prefix_digest: [u8; 32],
+    ) -> bool {
+        self.matches_original_seed(prefix_digest, settlement_digest, registry_scope)
+            && self.frames.last().is_some_and(|(last, _)| {
+                last.original_control_digest.0 == original_control_digest
+                    && last.settlement_digest.0 == settlement_digest
+                    && last.registry_scope.0 == registry_scope
+                    && last.applicant.0 == *original.receipt.applicant_id.as_bytes()
+                    && last.enrollment.0 == *original.receipt.enrollment_generation.as_bytes()
+                    && last.selection.0 == *original.receipt.selection_generation.as_bytes()
+                    && last.enrollment_operation.0 == *original.receipt.operation_id.as_bytes()
+                    && last.writing_child.0 == *original.writing_child.as_bytes()
+                    && last.writing_root == original.writing_original
+            })
+    }
+
+    /// The index of the entry which began the latest attempt.
+    fn latest_attempt(&self) -> usize {
+        self.frames
+            .iter()
+            .rposition(|(frame, _)| frame.event.begins_attempt())
+            .unwrap_or(0)
+    }
+
+    fn entry_of(&self, range: std::ops::Range<usize>, event: Event) -> Option<&(Frame, [u8; 32])> {
+        self.frames[range]
+            .iter()
+            .find(|(frame, _)| frame.event == event)
+    }
+
+    /// How far the latest attempt got: 1 for its migration to 7 for ready.
+    pub(super) fn stage(&self) -> u8 {
+        self.frames
+            .last()
+            .map_or(0, |(frame, _)| frame.event.stage())
+    }
+
+    /// Whether the latest attempt began with set up again.
+    pub(super) fn set_up_last(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|(frame, _)| frame.event == Event::SetUpAgain)
+    }
+
+    /// The company folders which this log names, the latest one last.
+    pub(super) fn namespaces(&self) -> Vec<Uuid> {
+        self.frames
+            .iter()
+            .filter(|(frame, _)| frame.event.begins_attempt())
+            .map(|(frame, _)| Uuid::from_bytes(frame.namespace.0))
+            .collect()
+    }
+
+    /// The recorded folder, database and journal of the latest attempt.
+    pub(super) fn recorded_objects(&self) -> [Option<&ObjectWitness>; 3] {
+        self.frames.last().map_or([None; 3], |(frame, _)| {
+            [
+                frame.directory.as_ref(),
+                frame.main.as_ref(),
+                frame.journal.as_ref(),
+            ]
+        })
+    }
+
+    pub(super) fn has_room_for_another_attempt(&self) -> bool {
+        let used = self
+            .frames
+            .iter()
+            .try_fold(DISCRIMINATOR.len(), |used, (frame, _)| {
+                serde_json::to_vec(frame)
+                    .ok()
+                    .map(|payload| used + 36 + payload.len())
+            });
+        used.is_some_and(|used| MAX_EXTENSION.saturating_sub(used) >= ROOM_FOR_ANOTHER_ATTEMPT)
+    }
+
+    /// Which entry of this log the registry row repeats.
+    pub(super) fn registry_row(
+        &self,
+        rows: &PreparedRows<'_>,
+        extended: bool,
+    ) -> Result<CompanyRow, PrivateStoreUnavailable> {
+        if !extended {
+            return Ok(CompanyRow::Missing);
+        }
+        let latest = self.latest_attempt();
+        let end = self.frames.len();
+        let (start, start_head) = &self.frames[latest];
+        if start.matches_row(rows, "never_used", start_head)? {
+            return Ok(CompanyRow::NeverUsed);
+        }
+        if let Some((frame, head)) = self.entry_of(latest..end, Event::ProvisioningStarted)
+            && frame.matches_row(rows, "provisioning", head)?
+        {
+            return Ok(CompanyRow::Provisioning);
+        }
+        if let Some((frame, head)) = self.entry_of(latest..end, Event::JournalCreated)
+            && frame.matches_row(rows, "ready", head)?
+        {
+            return Ok(CompanyRow::Ready);
+        }
+        if self.abandoned_row(rows)? {
+            return Ok(CompanyRow::Abandoned);
+        }
+        Ok(CompanyRow::Other)
+    }
+
+    /// Whether the row still belongs to the attempt which the latest
+    /// set up again abandoned.
+    fn abandoned_row(&self, rows: &PreparedRows<'_>) -> Result<bool, PrivateStoreUnavailable> {
+        let latest = self.latest_attempt();
+        if latest == 0 {
+            return Ok(false);
+        }
+        let earlier = self.frames[..latest]
+            .iter()
+            .rposition(|(frame, _)| frame.event.begins_attempt())
+            .unwrap_or(0);
+        let (start, head) = &self.frames[earlier];
+        if start.matches_row(rows, "never_used", head)? {
+            return Ok(true);
+        }
+        match self.entry_of(earlier..latest, Event::ProvisioningStarted) {
+            Some((frame, head)) => frame.matches_row(rows, "provisioning", head),
+            None => Ok(false),
+        }
+    }
+
     fn parse(extension: &[u8]) -> Result<Option<Self>, Unconfirmed> {
         if extension.is_empty() {
             return Ok(None);
@@ -235,16 +429,25 @@ impl Lifecycle {
         let mut frames: Vec<(Frame, [u8; 32])> = Vec::new();
         while !tail.is_empty() {
             let (payload, rest) = read_frame(tail)?;
-            if payload.is_empty() || payload.len() > MAX_PAYLOAD || frames.len() >= 7 {
+            if payload.is_empty() || payload.len() > MAX_PAYLOAD {
                 return Err(Unconfirmed);
             }
             let frame: Frame = serde_json::from_slice(payload).map_err(|_| Unconfirmed)?;
             if serde_json::to_vec(&frame).map_err(|_| Unconfirmed)? != payload
                 || !frame.shape_is_supported()
                 || usize::from(frame.seq) != frames.len() + 1
-                || frames.last().is_some_and(|(prior, head)| {
-                    frame.previous.0 != *head || !frame.continues(prior)
-                })
+                || match frames.last() {
+                    None => frame.event != Event::MigrationStarted,
+                    Some((prior, head)) => {
+                        frame.previous.0 != *head
+                            || !frame.event.may_follow(prior.event)
+                            || !if frame.event == Event::SetUpAgain {
+                                frame.renews(&frames)
+                            } else {
+                                frame.continues(prior)
+                            }
+                    }
+                }
             {
                 return Err(Unconfirmed);
             }
@@ -348,6 +551,18 @@ pub(super) struct CompanyContext<'a> {
     pub(super) settlement_digest: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CompanyRow {
+    /// The company table does not exist.
+    Missing,
+    NeverUsed,
+    Provisioning,
+    Ready,
+    /// Still the row of an attempt which was abandoned.
+    Abandoned,
+    Other,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ShelfAttestation {
     Unavailable,
@@ -418,27 +633,19 @@ impl CompanyContext<'_> {
             (true, Some(lifecycle)) => lifecycle,
             _ => return Ok(ShelfAttestation::Unavailable),
         };
-        let frames = &lifecycle.frames;
-        let (last, _) = frames.last().ok_or(PrivateStoreUnavailable)?;
-        if !lifecycle.matches_original_seed(
-            self.prefix_digest,
+        let (last, _) = lifecycle.frames.last().ok_or(PrivateStoreUnavailable)?;
+        if !lifecycle.names_original(
+            original,
+            self.original_control_digest,
             self.settlement_digest,
             registry_scope,
-        ) || last.original_control_digest.0 != self.original_control_digest
-            || last.settlement_digest.0 != self.settlement_digest
-            || last.registry_scope.0 != registry_scope
-            || last.applicant.0 != *original.receipt.applicant_id.as_bytes()
-            || last.enrollment.0 != *original.receipt.enrollment_generation.as_bytes()
-            || last.selection.0 != *original.receipt.selection_generation.as_bytes()
-            || last.enrollment_operation.0 != *original.receipt.operation_id.as_bytes()
-            || last.writing_child.0 != *original.writing_child.as_bytes()
-            || last.writing_root != original.writing_original
-        {
+            self.prefix_digest,
+        ) {
             return Ok(ShelfAttestation::Unavailable);
         }
         match last.event {
-            Event::MigrationSettled => {
-                if !last.matches_row(rows, "never_used", &frames[0].1)? {
+            Event::MigrationSettled | Event::SetUpAgain => {
+                if lifecycle.registry_row(rows, true)? != CompanyRow::NeverUsed {
                     return Ok(ShelfAttestation::Unavailable);
                 }
                 Ok(ShelfAttestation::NeverUsed {
@@ -448,7 +655,7 @@ impl CompanyContext<'_> {
                 })
             }
             Event::Ready => {
-                if !last.matches_row(rows, "ready", &frames[5].1)? {
+                if lifecycle.registry_row(rows, true)? != CompanyRow::Ready {
                     return Ok(ShelfAttestation::Unavailable);
                 }
                 let ready = last.ready_pair()?;

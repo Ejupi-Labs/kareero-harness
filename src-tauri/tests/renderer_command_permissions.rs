@@ -40,7 +40,7 @@ const RESPONSE_COMMANDS: [&str; 4] = [
 ];
 
 const COMPANY_CAPABILITY: &str = "followed-companies-linux";
-const COMPANY_PERMISSIONS: [(&str, &[&str]); 10] = [
+const COMPANY_PERMISSIONS: [(&str, &[&str]); 12] = [
     (
         "allow-open-saved-company",
         &[
@@ -77,6 +77,14 @@ const COMPANY_PERMISSIONS: [(&str, &[&str]); 10] = [
         &["visit_company_priorities"],
     ),
     ("allow-visit-company-note", &["visit_company_note"]),
+    (
+        "allow-set-up-followed-companies-again",
+        &["set_up_followed_companies_again"],
+    ),
+    (
+        "allow-finish-followed-companies-save",
+        &["finish_followed_companies_save"],
+    ),
 ];
 fn direct_company_commands() -> impl Iterator<Item = &'static str> {
     COMPANY_PERMISSIONS

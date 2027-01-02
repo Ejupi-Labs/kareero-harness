@@ -164,8 +164,8 @@ class AssessmentChecks(unittest.TestCase):
         self.assertEqual(len(COMMANDS), 13)
         self.assertEqual(len(SETUP), 4)
         self.assertEqual(len(COEXISTENCE), 2)
-        self.assertEqual(len(CASES), 294)
-        self.assertEqual(len(set(CASES.values())), 294)
+        self.assertEqual(len(CASES), 299)
+        self.assertEqual(len(set(CASES.values())), 299)
         self.assertEqual(set(CHECKS), set(CASES))
         for case in (*SETUP, *COEXISTENCE, *COMMANDS, "writing-return"):
             lines = [] if case == "writing-return" else ["WRITING_CURRENT_PERSON_FIXTURE_ENTERED"]
@@ -649,6 +649,11 @@ class AssessmentChecks(unittest.TestCase):
             "followed_companies_are_read_and_saved_after_the_disk_is_renumbered",
             "saves_stopped_inside_a_transaction_are_readable_again_at_the_next_start",
             "a_start_keeps_every_recorded_journal_and_recovers_each_store_by_itself",
+            "set_up_abandons_each_stopped_first_follow_and_a_later_follow_saves",
+            "set_up_continues_after_stops_of_the_folder_the_files_and_the_action_itself",
+            "finish_completes_a_saved_first_follow_without_following_again",
+            "finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing",
+            "a_full_company_log_offers_no_further_set_up",
         )
         self.assertEqual(driver.COMPANY_WRITES, cases)
         for case in cases:
@@ -752,9 +757,10 @@ class AssessmentChecks(unittest.TestCase):
                     inventory = ["--list", *flags, "--exact", selector]
                     visit = [selector, *flags, "--exact", "--show-output", "--test-threads=1"]
                     expected = {"company-existing": 360, "report-editor": 240,
-                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 240,
+                                driver.PAGE_SAVE_FACTS: 240, driver.WATCH_SHORTAGE: 360,
                                 "recorded_applications_are_read_and_changed_after_the_disk_is_renumbered": 360,
                                 "private_note_set_up_completes_every_stop_of_a_first_save": 360,
+                                "a_full_company_log_offers_no_further_set_up": 360,
                                 **dict.fromkeys(driver.REPORT_STOPPED_CASES, 540),
                                 }.get(case, 120)
                     for arguments, limit in (
