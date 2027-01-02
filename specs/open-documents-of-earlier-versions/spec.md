@@ -20,7 +20,7 @@ Tests which upgrade saved documents needed files that no program here writes, so
 
 | Criterion | Verification |
 | --- | --- |
-| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. The edited CV is left out on Windows, see below. |
+| Earlier documents open with the same words and bytes. | The library tests for earlier documents, on Linux and Windows in the hosted checks. |
 | The CV order saved in layout 2 opens with the same words, its Word file is the same bytes and an upgrade keeps every row. | The library test for earlier documents of that layout. |
 | The packet tests of an application history need nothing which the repository cannot make. | They are not ignored and pass in the hosted Linux checks. |
 | A broken upgrade step is noticed. | In a scratch copy, make one step delete the rows of one table and run those tests and the tests of the store's layouts. |
@@ -60,4 +60,4 @@ A test which only another test starts, and which runs that way, is never put on 
 
 It takes a quoted test name in a running test, in a function which a running test uses, or in a workflow or a script which chooses tests, as that test being started, whatever the text is used for. A name written without any module path means a test of the same file in the sources, and any test of that name in a workflow or such a script: an ignored test with the same name as a hosted case counts as run. Module paths are read from `mod` lines and their `path` attributes; a module brought in by a macro or `include!` is taken as a file of its own.
 
-A CV whose wording was edited is read only after the app has made its Word file again and found every byte the same. The Word file names the kind of system which wrote it, Windows or another, so the saved edited CV used here, made on Linux, cannot be opened on Windows. Nothing here checks an edited CV which an earlier version saved on Windows.
+A CV whose wording was edited, and a personal letter, are read only after the app has written their Word file again and found that the saved file [holds the same parts](contracts/check-saved-word-files-by-their-parts.md). The saved files here were made on Linux. Nothing here checks a file which an earlier version saved on Windows.

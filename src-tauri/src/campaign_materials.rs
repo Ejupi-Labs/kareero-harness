@@ -814,10 +814,21 @@ fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
         }),
     }
     .map_err(|_| Error::StoreUnavailable)?;
+    #[cfg(test)]
+    let bytes = kept_word_files::from_the_writer(bytes);
     if bytes.len() > DOCX_LIMIT {
         return Err(Error::ReviewUnavailable);
     }
     Ok(bytes)
+}
+
+/// Whether a saved Word file holds what is written for this draft today. The
+/// caller proves with the recorded digest that the saved file is unchanged.
+fn docx_holds(draft: &Draft, saved: &[u8]) -> Result<bool, Error> {
+    Ok(packet_export::same_parts::holds_the_same_parts(
+        saved,
+        &docx(draft)?,
+    ))
 }
 
 fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
