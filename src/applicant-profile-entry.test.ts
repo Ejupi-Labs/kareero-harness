@@ -174,3 +174,41 @@ it.each([
   await vi.waitFor(() => expect(document.activeElement?.tagName).toBe('H1'));
   expect(document.activeElement?.textContent).toContain(heading);
 });
+
+it.each(['Career profile', 'Settings'])('opens writing preferences after Check confirms a late confirmation, reached from %s', async from => {
+  const late: Invoke = async (command, args) => {
+    if (command === 'confirm_local_applicant') throw new Error('Unavailable');
+    if (command === 'check_local_applicant' && (args as { input: { target: { action: string } } }).input.target.action === 'original') {
+      return { status: 'confirmed', reviewId: review, presentation, restartVerified: true,
+        receipt: { operationId: id(5), applicantId: id(6), enrollmentGeneration: id(7), selectionGeneration: id(10) } };
+    }
+    return enrollingInvoke(command, args);
+  };
+  await openGoal({ writingPreferenceInvoke: late });
+  if (from === 'Settings') {
+    find('[data-action="settings"]')!.click();
+    await vi.waitFor(() => expect(button('Writing preferences')).toBeTruthy());
+    button('Writing preferences')!.click();
+    await vi.waitFor(() => expect(button('Open Career profile')).toBeTruthy());
+    button('Open Career profile')!.click();
+  } else {
+    find('[data-action="today"]')!.click();
+    await vi.waitFor(() => expect(button('Career profile')).toBeTruthy());
+    button('Career profile')!.click();
+  }
+  await vi.waitFor(() => expect(button('Open applicant setup')).toBeTruthy());
+  button('Open applicant setup')!.click();
+  await vi.waitFor(() => expect(button('Review a separate new applicant')).toBeTruthy());
+  const name = root.querySelector<HTMLInputElement>('#applicant-display-name')!;
+  name.value = presentation.displayName;
+  name.dispatchEvent(new Event('input', { bubbles: true }));
+  button('Review a separate new applicant')!.click();
+  await vi.waitFor(() => expect(button('Confirm this applicant')).toBeTruthy());
+  button('Confirm this applicant')!.click();
+  await vi.waitFor(() => expect(button('Check applicant setup')).toBeTruthy());
+  button('Check applicant setup')!.click();
+  await vi.waitFor(() => expect(button('Open Writing preferences')).toBeTruthy());
+  button('Open Writing preferences')!.click();
+  await vi.waitFor(() => expect(root.querySelector('main:not([hidden]) h1')?.textContent).toBe('Writing preferences'));
+  expect(document.activeElement?.textContent).toBe('Writing preferences');
+});

@@ -2649,6 +2649,13 @@ it('gives the fields back, and offers the same retry again, when a follow waited
   await vi.waitFor(() => expect(root.textContent).toContain(busy));
   expect(url.readOnly && reasonField.readOnly).toBe(true);
   expect(document.activeElement).toBe(companyButton('Retry follow'));
+  // The retry was not run, so it is still proved that nothing was saved.
+  companyButton('Go back to the list').click();
+  expect(root.querySelector('[data-company-unsaved-copy]')?.textContent)
+    .toBe('Your reason for following and the page address you typed will be cleared.');
+  companyButton('Keep writing').click();
+  // The saved company opens only for a person who is still on the button.
+  companyButton('Retry follow').focus();
   companyButton('Retry follow').click();
   await vi.waitFor(() => expect(root.querySelector('[data-company-reason]')?.textContent).toBe(detail.reason));
   expect(call.mock.calls.filter(([name]) => name === 'submit_company_follow').slice(2)).toEqual([

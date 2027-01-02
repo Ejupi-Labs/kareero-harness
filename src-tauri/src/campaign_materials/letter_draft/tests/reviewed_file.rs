@@ -692,7 +692,7 @@ fn packet_letter_read(
     serde_json::to_value(saved_letters::read(root, window, envelope)).unwrap()
 }
 
-fn claimed_letter_input(
+pub(super) fn claimed_letter_input(
     root: &Path,
     anchor: &ActiveAnchor,
     revision: &Revision,

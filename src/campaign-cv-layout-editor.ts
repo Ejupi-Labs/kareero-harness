@@ -57,6 +57,8 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   let generation = 0, pending = false, disposed = false;
   let releaseDecision: ReturnType<typeof mountGraphicalFileDecision> | undefined;
   let releasePhoto: (() => void) | undefined, photoBusy = false, filePending = false;
+  // The removal which the page has described, until Undo or another change is asked for.
+  let deleteRemoved: { generation: string; send(): void } | undefined;
   function retireDecision() {
     releaseDecision?.dispose();
     releaseDecision = undefined;
@@ -326,8 +328,13 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
     // The native editor instance has its own identity, separate from the
     // operation IDs for deliberate photo changes and document reviews.
     const editorId = doc.defaultView!.crypto.randomUUID();
+    const photoService = service.photo(structuredClone(data), editorId);
     releasePhoto = mountCvPhotoEditor(photoArea, {
-      service: service.photo(structuredClone(data), editorId), makeId,
+      service: photoService, makeId,
+      onRemovalSaid(generation) {
+        if (owns()) deleteRemoved = { generation, send: () => photoService.finish(generation) };
+      },
+      onRemovalWithdrawn() { deleteRemoved = undefined; },
       active: () => owns() && photoArea.parentElement === content,
       onBusy(busy) {
         if (!owns()) return;
@@ -421,6 +428,14 @@ export function mountCvLayoutComparison(host: HTMLElement, options: Options) {
   return {
     focus() { if (current()) focusWorkspaceControl(title, headline); },
     ownsFocus: () => panel.contains(doc.activeElement),
-    dispose() { disposed = true; generation++; retireLayout(); panel.remove(); },
+    // Leaving the page, unlike another appearance or layout, ends the Undo of a removal.
+    dispose() {
+      disposed = true;
+      generation++;
+      retireLayout();
+      deleteRemoved?.send();
+      deleteRemoved = undefined;
+      panel.remove();
+    },
   };
 }

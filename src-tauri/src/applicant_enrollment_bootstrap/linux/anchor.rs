@@ -38,6 +38,8 @@ pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
 pub(crate) use continuity::{forget_watch_shortage, short_of_watches};
+#[cfg(test)]
+pub(crate) use returning::applicant_checks;
 pub(crate) use returning::{
     FirstApplicantAuthority, ReturningSnapshot, read_returning, with_protected_writing,
 };
@@ -70,6 +72,9 @@ pub(crate) trait HeldApplicantReview {
     /// A recovered or previously spent review cannot issue another grant,
     /// including when its complete configuration subtree is missing.
     fn take_initialization_grant(&self) -> bool;
+    /// The next step may create the first missing folder of the control route.
+    /// Until this is told, the confirmation has stored nothing.
+    fn note_first_write(&self) {}
     fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         Some(Box::new(()))
     }
@@ -858,6 +863,7 @@ fn hold_below_home<'a>(
             }
             claimed = true;
         }
+        scope.note_first_write();
         Ok(())
     };
     // Reject a writing root which encloses the proposed config route before
@@ -891,9 +897,7 @@ fn hold_below_home<'a>(
         libc::LOCK_SH
     };
     observe(Progress::BeforeControlDirectory);
-    if unsafe { libc::flock(path.last().as_raw_fd(), lock | libc::LOCK_NB) } != 0 {
-        return Err(Unconfirmed);
-    }
+    super::lock_without_waiting(path.last(), lock)?;
     let fresh = path.descend(
         CONTROL_DIRECTORY,
         allow_new,
@@ -1000,6 +1004,22 @@ pub(crate) fn original_receipt_recorded(config: &Path) -> Result<bool, Unconfirm
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err(Unconfirmed),
     }
+}
+
+/// Whether the control directory of an enrollment exists for this account. An
+/// empty folder on the way there stores nothing. A missing one is an answer;
+/// any other failure is not.
+pub(crate) fn enrollment_directory_recorded(config: &Path) -> Result<bool, Unconfirmed> {
+    let (mut path, mut parts) = account_config_path(config)?;
+    parts.push(CONTROL_DIRECTORY.to_owned());
+    for part in parts {
+        match open_child(path.last(), &part, DIRECTORY) {
+            Ok(file) => path.push(part, file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(Unconfirmed),
+        }
+    }
+    Ok(true)
 }
 
 /// The existing verified parent of the first missing component remains held

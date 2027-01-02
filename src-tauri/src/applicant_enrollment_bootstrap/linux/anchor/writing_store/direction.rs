@@ -131,6 +131,8 @@ pub(crate) enum WritingStoreState {
     Open,
     OperationUnconfirmed,
     Source(DirectionRevision),
+    /// One entry for each asked revision, none where it is not recorded.
+    Sources(Vec<Option<DirectionRevision>>),
     Settled {
         receipt: DirectionReceipt,
         current: DirectionRevision,
@@ -169,6 +171,8 @@ pub(super) enum Query {
         revision: u64,
     },
     Replay(DirectionIntent),
+    /// Several recorded revisions, each by direction and revision number.
+    Sources(Vec<(Uuid, u64)>),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -365,6 +369,16 @@ impl Ledger {
                     }
                     _ => Err(PrivateStoreUnavailable),
                 };
+            }
+            Query::Sources(wanted) => {
+                let recorded = |(direction, revision): &(Uuid, u64)| {
+                    self.revision(*revision)
+                        .filter(|source| source.direction == *direction)
+                        .cloned()
+                };
+                return Ok(WritingStoreState::Sources(
+                    wanted.iter().map(recorded).collect(),
+                ));
             }
             #[cfg(test)]
             Query::Check(operation) => self.operations.get(operation),
