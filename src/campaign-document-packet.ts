@@ -5,7 +5,7 @@ import { captureDocumentScroll } from './document-recovery-feedback';
 import { packetRoles, PacketChoices, samePacketDocument } from './campaign-packet-choices';
 import { focusWorkspaceControl } from './workspace-focus';
 import { watchPacketReading } from './campaign-packet-reading';
-import { gmailNotice, mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
+import { mountApplicationWays, packetPageLinks, type ApplicationWaysPanel, type WaysAdapter } from './application-ways';
 import { exactSavedPacketValue, type SavedPacketCvReference, type SavedPacketCvService } from './native-saved-campaign-packet-cv';
 import { mountSavedPacketCvReader, watchSavedPacketCvPress } from './saved-campaign-packet-cv';
 import { savedPacketLettersPanel, type createNativeSavedPacketLetters } from './saved-campaign-packet-letters';
@@ -322,8 +322,7 @@ export function createCampaignPacket(options: Options) {
   // Kept across redraws, so that a saved packet is asked about once.
   const waysToApply = new Map<string, ApplicationWaysPanel>();
   function applyGmail(button: HTMLButtonElement, shown: ApplicationWaysPanel) {
-    const answer = shown.answer();
-    if (answer && !gmailNotice(answer).usable) button.disabled = true;
+    if (shown.gmail()?.usable === false) button.disabled = true;
     const reason = shown.element.querySelector('[data-gmail-reason]');
     if (reason) button.setAttribute('aria-describedby', reason.id);
   }

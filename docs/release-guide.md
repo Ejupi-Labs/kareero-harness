@@ -10,7 +10,7 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 | Windows ARM64 | Install Microsoft Edge WebView2 Runtime, extract the complete ZIP and run the unsigned **Kareero Setup.exe** for your user. Open the installed **Kareero.exe**. [Windows installation and recovery](../tools/windows-installation.txt) |
 | macOS Apple Silicon | Use the app bundle when provided for that release, or build it with the macOS and Tauri prerequisites. Check the release notes for the signing and distribution terms of that bundle. [Platform and packaging](../README.md#platform-and-packaging) |
 
-Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
+Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. On Linux, a paired browser follows the program: an update or a rollback also changes the small program which the browser starts. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
 
 ## Copying, restoring or moving your data
 
@@ -23,6 +23,7 @@ On Linux, these do not carry over:
 - applications recorded as sent elsewhere, private company notes and employer exclusions
 - assessments of openings that Kareero had verified
 - saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
+- the pairing of a browser, if the data folder now has another path. When you install Kareero for your data there, the installer says how to pair the browser again.
 
 On every system, these do not carry over:
 
@@ -57,6 +58,12 @@ On Windows there is one exception: in such a copy, you cannot replace the passwo
 **Searching Swiss postings with Panta.** In the goal’s agent session, choose **Opportunities → Choose a source → Open Panta search**. Review the search terms and canton, then choose **Search with Panta**. This search does not require an AI account. When a result has incomplete location evidence, **Keep source to verify** makes its source available under **Sources to verify** after restart. On a retained source or a saved Panta listing, choose **Verify and assess**. Review your criteria, the official source to be read and the assessment. If the vacancy is eligible, choose **Review shortlist addition → Add to shortlist**. In the same goal, **Application materials → Review campaign documents** opens the packet picker. Save the packet and choose **Use packet for Gmail review** to review the individual application when the official posting supplies a supported email instruction.
 
 **Preparing a document.** From an eligible vacancy’s packet, choose **Prepare a document from confirmed facts** for a CV variant or a cover letter. Set **Document language** to the language of your text, for example `en` or `fr-CH`. Choose the confirmed facts and saved narrative to include, then choose **Review draft text**. The selected text keeps its original wording. Check the wording and its sources. **Save this document** gives the DOCX a version you can select alongside an imported original. Kareero assembles these drafts on your device.
+
+**What Kareero puts on a CV or a letter.** By itself Kareero writes the job title, the passage and the facts you chose. To have your name and the ways an employer can reach you on new documents, open **Career profile → Name and contact details**, fill in what you want and choose **Save contact details**. Every field is optional, and an empty field adds nothing. A CV then starts with your name, email, phone, place and other lines, above the job title. A letter ends with them, after its closing. The review of a document says what Kareero did not add.
+
+To leave something out, empty its field and save before you prepare the document. A document which you already prepared keeps what it holds. A saved CV draft offers **Use my new contact details**, which puts the saved ones in their place, or takes them off when you have emptied every field. A letter is prepared again. Kareero does not change the files you imported and does not check what they hold.
+
+The details stay in Kareero's data folder on your device, and Kareero does not add them to a request to a model or to a search. Contact details which you write inside a fact are part of that fact and go with it. An earlier version of Kareero cannot open a document which holds your contact details; it leaves it unchanged, and this version opens it again.
 
 **Delegating future applications.** Open **Applications → Manage Gmail approvals** in the goal and choose the campaign. Approvals that name one employer are not offered in this version, because Kareero cannot send for them. An earlier one is shown as **Cannot send in this version** and you can revoke it. It still keeps its employer out of the approval below until you choose **Include this employer again**.
 
@@ -124,7 +131,7 @@ Kareero stores the client secret and the Gmail refresh token in the system crede
 Kareero requests identity and `gmail.send`. [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
 1. In the goal’s agent session, go to **Opportunities**. If the vacancy is missing, choose **Search saved vacancies** first. Choose the **Use** button for the vacancy, then choose **Open application packet** under **Application materials**.
-2. Select the confirmed facts to include and review your wording. Choose **Review CV and cover letter**, inspect both documents, then choose **Save reviewed version** and **Use this version in agent session**.
+2. Select the confirmed facts to include and review your wording. Choose **Review CV and cover letter**, inspect both documents, then choose **Save reviewed version** and **Use this version in agent session**. This CV and cover letter hold only the name and contact details which you type in **Name** and **Contact details** on that page, not the ones saved in Career profile. Leave a field empty to keep it off.
 3. Under **Applications**, choose your connected **Gmail account**, enter the **Recipient email**, **Subject** and **Message**, then choose **Review application**. Verify the account, recipient, message and both attachments. Choose **Approve this application** to grant permission for that attempt, then **Send approved application**.
 
 Gmail API acceptance and delivery to the recipient are separate outcomes. If Kareero shows **Submission unconfirmed**, use **Check this attempt**. The send-only grant leaves Sent mail unread, so the attempt can stay unconfirmed. Checking makes no additional submission. The observed delivery checks used a controlled transport. Production OAuth and delivery remain unverified.

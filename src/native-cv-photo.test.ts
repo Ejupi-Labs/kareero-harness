@@ -167,6 +167,17 @@ it('retires synchronously during a pending native chooser, rejecting stale resul
   service.retire(); expect(call).toHaveBeenCalledTimes(3);
 });
 
+it('sends a finished removal after retirement and needs no answer', async () => {
+  const { service, call, answer } = adapter(); answer(off); await service.open();
+  answer(null); service.retire();
+  call.mockRejectedValueOnce(new Error('Window closed'));
+  service.finish(generation);
+  expect(call).toHaveBeenLastCalledWith({ editorId, composition, action: { kind: 'finish', generation } });
+  service.finish('not-an-identity');
+  expect(call).toHaveBeenCalledTimes(3);
+  await Promise.resolve();
+});
+
 it('validates closed retained photo identities and historical photo decisions', () => {
   expect(validPhotoId(assetId)).toBe(true);
   expect(validPhotoId('ffffffff-ffff-ffff-ffff-ffffffffffff')).toBe(false);

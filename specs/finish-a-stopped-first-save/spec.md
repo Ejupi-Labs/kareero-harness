@@ -20,12 +20,14 @@ Built:
 
 - The `ordinary-store` crate: the file checks, the header reader, the end of a stopped save, the publication of a new store, the three answers about one store, its creator and the one function for the save setting (FR-01 to FR-03, FR-05 except the choice of each caller in way 3, FR-07).
 - The list of saved connections and the action marker: FR-04, FR-06, their part of FR-11 and of FR-14, and the durable rename of the marker. The desktop and `kareero-connection-secret` end their leftovers when they start.
+- The application follow-up and the portal passwords: FR-04, FR-05 and FR-14 for both. A new file is published complete, the passwords at format 2, a format 1 file still upgrades, and a removed password is still overwritten. The follow-up appears and saves, and the passwords are an empty list which takes a new one. The first record is put into a new file by saves of its own: one for a follow-up, several for a sign-in. A stop in one of those, or in any later save, leaves a journal beside a store, and a read beside it fails. The desktop and `kareero-cli` end such a save of either store when they start, so the page opens again after a restart; the next save to that store ends it too. That includes the second of the two saves with which earlier versions set up a password file.
+- The browser inbox: FR-04, FR-05 and FR-14. A new file is published complete, at format 1 as before, and an unfinished first save reads as an empty inbox and is filled by the next listing. The browser's helper, which runs on Linux only, answers that a listing is saved only after the save has committed. The first listing is put into a new inbox by a save of its own. A stop in it, or in any later save, leaves a journal beside a store, and a read beside it can fail. The desktop and `kareero-cli` end such a save when they start; the next save to the inbox ends it too. The browser whose send was stopped cannot settle that send yet, as [what a person sees](#what-a-person-sees) states.
 - The start-up recovery of the protected stores on Linux: application reports, private notes, employer exclusions and followed companies, each with its own result. It never removes a journal which an owner record names.
 - Private notes on Linux: the note page says the state of a store which cannot be read, [sets up again](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again) after a stopped first save and finishes a later save which the start could not end, with the [shared words](contracts/words-after-a-stopped-first-save.md).
 - Application reports on Linux: Application history says the state of the reports which cannot be read, [sets up again](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again) after a stopped first save and finishes a later save which the start could not end, with the same words.
 - Followed companies on Linux: the page says the state of a list which cannot be read, [sets up again](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow) after a first follow which stopped before anything was saved, finishes a saved first follow and finishes a later save which the start could not end, with the same words.
 
-Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` and the campaign worker end only the Agent history, and the desktop ends the Agent history and the two connection files, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
+Not built: every other store of the table below behaves as described under [without the rule](#without-the-rule). There is no `recover_stopped_saves` and no table at start: `kareero-cli` (also the Linux campaign worker) ends the Agent history, the follow-up, the portal passwords and the browser inbox, the installed Windows campaign worker ends only the Agent history, and the desktop ends the Agent history, the two connection files, the follow-up, the portal passwords and the browser inbox, then starts the scheduler, then recovers the protected stores. The document stores keep their recovery on every opening and the Agent history its own. FR-08, FR-09, FR-10, FR-12, FR-13, FR-15 and FR-16 are not built, and FR-14 only for the stores named above. [Panta](contracts/panta-first-use.md) keeps its present behaviour.
 
 ## Rules which stay
 
@@ -36,7 +38,7 @@ For protected stores:
 - A missing file of a finished save is never recreated, and never read as "nothing saved".
 - A file Kareero cannot prove to be its own stays byte for byte unchanged.
 
-Ordinary stores carry no record of their original files, so their limits are narrower. Kareero fills or rolls back a file only when it can show that it is the store's own. An empty file or a leftover of a stopped save which is a link, has two names, belongs to another user or can be written by others (modes are not checked on Windows) stays byte for byte unchanged, and so does a file with another id or an unknown version. A complete store is opened by the store's own rules, as before: a complete list of connections or action marker which others can write is still opened and changed. A store with no file and no side file reads as "nothing saved", and the next save creates it. A copy which passes these checks is opened like the original. An empty file of this user is taken as an unfinished first save.
+Ordinary stores carry no record of their original files, so their limits are narrower. Kareero fills or rolls back a file only when it can show that it is the store's own. An empty file or a leftover of a stopped save which is a link, has two names, belongs to another user or can be written by others (modes are not checked on Windows) stays byte for byte unchanged, and so does a file with another id or an unknown version. A complete store is opened by the store's own rules, as before: a complete list of connections or action marker which others can write is still opened and changed. A store with no file and no side file reads as "nothing saved", and the next save creates it. A copy which passes these checks is opened like the original. An empty file of this user is taken as an unfinished first save when it meets the ownership rule of its store. The follow-up, the passwords and the browser inbox accept only a file which its owner alone can read and write (modes are not checked on Windows): an empty inbox file which others can read, as `touch` often makes one, stays refused for reading and saving, also after a start. Kareero itself makes these files so.
 
 ## Ordinary stores
 
@@ -48,15 +50,12 @@ An ordinary store is a SQLite file in the application's data folder which Kareer
 
 ### Without the rule
 
-The connections now follow the rule, so their row describes earlier versions. Every other row still holds.
+The connections now follow the rule, so their row describes earlier versions. Every other row still holds. The [follow-up, the portal passwords and the browser inbox](#what-is-built) follow it too and have no row here.
 
 | Store | Without the rule, after a stopped first save |
 | --- | --- |
 | `career-documents` | An empty file cannot be read. The document list and letter files fail until a plain import. A two-column save records the empty file as an existing store, so its one attempt ends unknown. |
 | `history-mapping-drafts`, `campaign-document-packets`, `campaign-reviewed-materials` | Reads fail until the next save. |
-| `application-followup` | The follow-up cannot be read and, with a journal, cannot be written. The form never appears. |
-| Portal passwords (`portal-credentials/credentials`) | Reads fail, so the page offers no **Add sign-in**. A save from the Linux or macOS terminal repairs it. On Windows nothing does. |
-| `browser-listings` | A file under 100 bytes is refused for reading and writing. |
 | `provider-connections` | An empty file is refused. The page offers no **Set up**. Adding a connection with `kareero-connection-secret` fills it. |
 | `goal-search` | A bare empty file works. With a journal, or partly written tables, a new search answers "unavailable". |
 | `pending-panta-sources-v2` | Reads wait 500 ms and then fail. |
@@ -124,11 +123,11 @@ Each row is ended at start-up. "Setting" is the change to the save setting of [a
 | `local-search-schedules` | EXTRA | Full | Run counts and pauses |
 | `portal-authority` | EXTRA | Full | Approvals and pauses. No product caller was found; the row is a precaution |
 | `application-actions` | FULL | Full | A claim made before the test portal |
-| `provider-connection-action-marker` | FULL (not set), then a rename which is not made durable | Full on the new file, then a durable rename | Shows an unfinished sign-in or revocation |
-| `provider-connections` | FULL (not set) | Full | A disconnected account must not return |
-| `credentials` | FULL | Full, still overwriting deleted data | A removed password must not return |
-| `application-followup` | FULL (not set) | Full | Replies and reminders the person typed |
-| `browser-listings` | FULL | Full | The browser was told that the listing is saved |
+| `provider-connection-action-marker` | Full on the new file, then a durable rename | Full on the new file, then a durable rename | Shows an unfinished sign-in or revocation |
+| `provider-connections` | Full | Full | A disconnected account must not return |
+| `credentials` | Full | Full, still overwriting deleted data | A removed password must not return |
+| `application-followup` | Full | Full | Replies and reminders the person typed |
+| `browser-listings` | Full | Full | The browser was told that the listing is saved |
 
 Files with their own rule, and why:
 
@@ -160,6 +159,8 @@ Confirming a goal draft is not covered by FR-15. Cutting one journal before the 
 
 FR-14 adds one folder sync for a store which used FULL. FR-15 adds one flush to each save on Windows and macOS. Before the change is merged, the time of a save is measured for each changed store, and on Windows after the change to SQLite.
 
+Measured once for the follow-up and the portal passwords, through each store's own functions, on a Linux computer (64-bit ARM with ten processors, an NVMe disk and btrfs) in an unoptimised test build, as the median of 50 saves: 4.9 ms to save a reply, and 5.1 ms to open the password catalog and add a sign-in. Measured in the same way for the browser inbox, on the same kind of computer: 7 ms to answer a browser message which saves a listing into an existing inbox.
+
 ## Linux, Windows and macOS
 
 | | Linux | Windows | macOS |
@@ -178,20 +179,22 @@ No macOS job runs these tests. No text may promise anything for macOS about inte
 - Tables, ids and format versions of ordinary stores do not change. An earlier Kareero opens them as before.
 - A marker or catalog created new has mode 0600.
 - A stop can leave a temporary `.<store>-init-*` file with tables and no personal data. It is never read.
-- Every empty file or folder named above opens as "nothing saved yet".
+- Every empty file or folder named above which meets the ownership rule of its store opens as "nothing saved yet".
 
 ## What a person sees
 
-These are the words once each part is built; today only the connections behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
+These are the words once each part is built; today only the connections, the follow-up, the portal passwords and the browser inbox behave so. Ordinary stores need no new words for a first save. On Linux and Windows, after a stopped first save the list, form or button is the one of a first use. Nothing is promised here for macOS.
 
 | Store | What the person sees |
 | --- | --- |
 | Documents, history drafts, packets, reviewed materials | An empty list, without an error |
-| Follow-up | An empty follow-up, and the form |
-| Portal passwords | An empty list. On Windows **Add sign-in**; on Linux the terminal command adds one |
-| Browser inbox | An empty inbox. The next listing is saved |
+| Follow-up | An empty follow-up, and the form. After a stop while the first reply or reminder was saved, once Kareero has started again |
+| Portal passwords | An empty list. On Windows **Add sign-in**; on Linux the terminal command adds one. After a stop while the first sign-in was added, once Kareero has started again, the list shows what was saved, with the same way to add one |
+| Browser inbox | An empty inbox. The next listing which reaches the browser's helper is saved. After a stop while the first listing was saved, the inbox is empty once Kareero has started again, and such a listing is saved with or without that start. The browser whose send was stopped cannot settle that send yet: the stopped save left no record of it, the helper answers each check of it as unavailable, and the extension sends no further listing while the send is unsettled |
 | Connections | "Not connected", with **Set up**, and no previous action |
 | Search | A new search starts |
+
+When reading a follow-up, the portal passwords or the browser inbox fails again after it has just failed, the page also says: "If it still cannot be read, close Kareero and open it again." A start ends a save which was stopped while Kareero stayed open. The passwords page adds the sentence only after its message that the local portal password manager is unavailable. The linked browser listings on a goal page read the same inbox and do not add it.
 
 ## Acceptance
 
@@ -205,15 +208,18 @@ A row which names a store or a step that is not built has not been run.
 | Marker and catalog with mode 0644 work, also with a journal which an earlier version left from a later save. An empty marker with such a journal allows a change, also after it was already replaced. | Files made through the earlier opening, not by hand. |
 | A new marker and a new catalog have mode 0600 (FR-06). | Tests of `provider-connections` on Linux read the mode after the first set up. |
 | When another process fills the file between the claim and the creation, the two-column save refuses, leaves that file unchanged and imports nothing twice (FR-05, FR-08). | A test of the document store which creates the other store while the save is paused after its claim. |
+| After a stop at each point of the saves which put the first record into a new follow-up, password or inbox file, the next start ends it: the follow-up is empty and saves a reply, the password list can be read and takes a sign-in, and the inbox is empty and saves a listing. | Tests which kill a second process inside those saves, then call what the start calls and use the public functions, on Linux and Windows. A test of the desktop's start (Linux) and one which runs `kareero-cli` (Linux) show that both call it. |
 | The desktop ends leftovers in the ordinary stores and then the protected ones before the scheduler starts and the window opens (FR-10). | A test of the start function which records the order of its steps. |
 | `kareero-connection-secret` ends a leftover in the marker and in the catalog before it reads them (FR-11). | A test which runs the tool as a process on each store with a synced and an unsynced journal. |
 | A password file of format 1 still upgrades, a new one is published at format 2 in one step, and a removed password leaves no bytes in the file. | Tests of the portal password store which read the file's bytes after a removal. |
-| The browser is told "saved" only after the commit. | `listing-inbox/tests/handoff.rs`: the helper is stopped before the commit and gives no "saved" reply; after a "saved" reply a new process reads the listing. |
+| The browser is told "saved" only after the commit. | `listing-inbox/tests/handoff/first_save.rs`: a process which serves the browser's message is stopped inside the save of the listing and gives no reply. `listing-inbox/tests/linux_host.rs` (Linux): after the helper's "saved" reply another process reads the listing. |
+| After each stop of the first save of the inbox, and beside an empty file made by hand which only its owner can read, the inbox is empty without an error and writes nothing, and the next listing which reaches the helper is saved and visible. A file with another id stays refused. | The same tests, on Linux and Windows. |
 | After start-up the first public read of every store shows the state before an interrupted save, and a new save works. A live writer and a foreign file stay unchanged. | `ordinary_stores/tests.rs` and `tests/stopped_save_command.rs`, with a synced and an unsynced journal for each of the 22 rows. A search stopped inside its first save starts after a restart. |
 | The goal draft confirmation agrees in both recovery orders. | A kill test which recovers `goals` first and `goal-drafts` first. |
 | Every writing connection of every row and of the Panta ledger reports `synchronous` 3 and `fullfsync` on. | The table test. Removing the setting from one store fails it. |
 | On Windows a finished save is still there after a power cut, and the same test fails without FR-15. When another program holds the journal, the reply says saved and the record is there, or it says failed and the record is not. | A file layer which forgets every removal that no sync made durable, run on the Windows runner. The model keeps a synced folder on Linux and ignores it on Windows. No power cut was observed on hardware. |
 | A new store name cannot be added unnoticed. | The name test of FR-12. |
+| A second failed read of a follow-up, the passwords or the inbox says to close and open Kareero; the first does not, and a successful read starts again. | The tests of the three pages. |
 
 Tests for a fault which was so far only read in the code are written first and seen to fail: a marker with mode 0644 and a leftover journal, and a goal search stopped inside its first save. Tests run on Linux and Windows in [the hosted checks](../../.github/workflows/check.yml).
 

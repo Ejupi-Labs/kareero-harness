@@ -94,7 +94,7 @@ function fileSequence(source = draftFixture(), makeId?: () => string, receipts?:
   const photoCall = vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(async (_command, args) => {
     const input = args?.input as { action: { kind: string } };
     if (input.action.kind === 'open') return { ...input, result: off };
-    if (input.action.kind === 'retire') return { ...input, result: null };
+    if (input.action.kind === 'retire' || input.action.kind === 'finish') return { ...input, result: null };
     throw Error('A photo change must be explicitly expected');
   });
   const photoReply = (result: unknown) => photoCall.mockImplementationOnce(async (_command, args) => ({
@@ -118,6 +118,39 @@ function fileSequence(source = draftFixture(), makeId?: () => string, receipts?:
   };
   return { ...f, call, click, action, start, operation, review, saved, photoCall, photoReply, off };
 }
+
+it.each(['pending', 'committed', 'none'] as const)(
+  'holds the layouts back only for a wording save which can still be saved: %s', async state => {
+    const draft = structuredClone(draftFixture());
+    const unused = async () => ({ ok: false as const, reason: 'Unexpected operation' });
+    const latest = vi.fn(async () => ({ ok: true as const, value: state === 'none' ? null : { outcome: { state },
+      wording: { request: { parent: draft.head.operation } } } as never }));
+    const f = openEditor(draft, { overrides: { wording: { review: unused, stage: unused, check: unused, commit: unused, latest } } });
+    f.opener().focus(); f.opener().click(); await flushRestore();
+    const words = 'Check saved CV wording before comparing layouts.';
+    if (state !== 'pending') {
+      expect(f.panel()).toBeTruthy();
+      expect(f.host.textContent).not.toContain(words);
+      return;
+    }
+    expect(f.panel()).toBeNull();
+    expect(f.opener().getAttribute('aria-disabled')).toBe('true');
+    expect(document.getElementById(f.opener().getAttribute('aria-describedby')!)!.textContent).toBe(words);
+    expect(cvControl(f.host, 'wording-check').textContent).toBe('Check saved CV wording');
+    expect(document.activeElement).toBe(f.opener());
+    f.opener().click(); await flushRestore();
+    expect(latest).toHaveBeenCalledTimes(1);
+  });
+
+it('says at the review of a two-column file that only equal columns are offered', async () => {
+  const f = fileSequence();
+  f.start(); await flushRestore();
+  f.call.mockRejectedValueOnce('equal_columns_only');
+  f.click('Review graphical CV'); await flushRestore();
+  expect(f.panel().textContent).toContain(
+    'This CV reads from right to left, so with your contact details Kareero offers equal columns only.');
+  expect(f.panel().textContent).not.toContain('Review not confirmed');
+});
 
 it.each(['Campaign', 'Panta'])('reviews and explicitly saves only the two-column file in %s', async entry => {
   const source = entry === 'Campaign' ? draftFixture() : draftFixture({
@@ -590,6 +623,83 @@ it('keeps the previous file decision during staging and replaces it only with a 
   expect(f.action('Save this document')).toBeTruthy();
 });
 
+function finished(f: ReturnType<typeof fileSequence>) {
+  return f.photoCall.mock.calls.map(([, args]) => (args?.input as { action: { kind: string; generation?: string } }).action)
+    .filter(action => action.kind === 'finish').map(action => action.generation);
+}
+
+it('keeps a removed photo through another layout and deletes it only when the comparison is left', async () => {
+  const f = fileSequence();
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  f.photoCall.mockImplementation(async (_command, args) => {
+    const input = args?.input as { action: { kind: string } };
+    return { ...input, result: input.action.kind === 'open' ? removed : null };
+  });
+  f.start(); await flushRestore();
+  expect(f.panel().textContent).toContain('A photo you removed is still kept for this CV.');
+  f.choose(f.widths(), 'equal'); f.generate(); await flushRestore();
+  f.show('Plain'); await flushRestore();
+  expect(finished(f)).toEqual([]);
+  f.back();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+  f.dispose();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+});
+
+it('deletes nothing on leaving after Undo brought the removed photo back', async () => {
+  const f = fileSequence();
+  const photo: CvPhoto = { assetId: fixtureId(960), width: 96, height: 64, format: 'png', orientation: 1,
+    mode: 'fit', crop: { x: 16, y: 0, side: 64 } };
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  const restored: CvPhotoState = { outcome: 'ready', generation: fixtureId(965), photo, previewPng: syntheticPhotoPng(),
+    canUndo: false, byteLength: 4880, contentDigest: 'c'.repeat(64) };
+  f.photoReply(removed);
+  f.start(); await flushRestore();
+  f.photoReply(restored); f.click('Undo photo change'); await flushRestore();
+  f.back();
+  expect(finished(f)).toEqual([]);
+});
+
+// The page opens with a kept removal and asks for Undo. Each kind of request gets one answer.
+async function undoOfKeptRemoval(answers: { change: () => Promise<unknown>; check?: () => Promise<unknown> }) {
+  const f = fileSequence();
+  const removed = { ...f.off, generation: fixtureId(964), canUndo: true };
+  f.photoCall.mockImplementation(async (_command, args) => {
+    const input = args?.input as { action: { kind: 'open' | 'change' | 'check' | 'retire' | 'finish' } };
+    const { kind } = input.action;
+    const result = kind === 'open' ? removed : kind === 'change' ? await answers.change() :
+      kind === 'check' ? await answers.check!() : null;
+    return { ...input, result };
+  });
+  f.start(); await flushRestore();
+  f.click('Undo photo change'); await flushRestore();
+  return f;
+}
+const refused = () => Promise.reject(Error('Synthetic refusal'));
+
+it('deletes nothing when the comparison is left while Undo is unanswered', async () => {
+  const f = await undoOfKeptRemoval({ change: () => new Promise(() => undefined) });
+  f.back();
+  expect(finished(f)).toEqual([]);
+});
+
+it.each(['before Check', 'after a failed Check'])('deletes nothing when the comparison is left %s of a refused Undo', async when => {
+  const f = await undoOfKeptRemoval({ change: refused, check: refused });
+  if (when === 'after a failed Check') { f.click('Check photo change'); await flushRestore(); }
+  f.back();
+  expect(finished(f)).toEqual([]);
+});
+
+it('says again what leaving deletes once Check finds that Undo changed nothing', async () => {
+  const f = await undoOfKeptRemoval({ change: refused, check: async () => null });
+  f.click('Check photo change'); await flushRestore();
+  expect(f.panel().textContent).toContain('No photo change was recorded. Your previous choice is active. ' +
+    'A photo you removed is still kept for this CV. Undo can bring it back. When you leave this page, Kareero deletes this copy.');
+  expect(finished(f)).toEqual([]);
+  f.back();
+  expect(finished(f)).toEqual([fixtureId(964)]);
+});
+
 it('withholds baseline bytes and graphical review while a native photo read is unconfirmed or missing', async () => {
   const f = fileSequence();
   let answer!: (result: unknown) => void; let request!: object;
@@ -874,7 +984,8 @@ it('keeps an independent local order and wording while a retained Check is delay
   const checkFile = vi.fn<CvDraftService['checkFile']>(async () => ({ ok: true, value: saved }));
   checkFile.mockReturnValueOnce(delayed);
   const unrelated = vi.fn(async () => ({ ok: false as const, reason: 'Unexpected wording write' }));
-  const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest: unrelated };
+  const latest = vi.fn(async () => ({ ok: true as const, value: null }));
+  const wording = { review: unrelated, stage: unrelated, check: unrelated, commit: unrelated, latest };
   const f = openEditor(initial, { overrides: { checkFile, wording },
     documentIsValid: value => JSON.stringify(value) === JSON.stringify(saved.document) });
   const compare = f.opener();
@@ -908,9 +1019,14 @@ it('keeps an independent local order and wording while a retained Check is delay
   activateCv(f.host, 'file-check'); await flushRestore();
   expect(checkFile).toHaveBeenCalledTimes(2);
   expect(f.editor.confirmedFileReceipt()).toEqual(saved);
-  f.open(); f.back();
+  // With a wording service the latest wording save is read before the layouts open.
+  f.opener().focus(); f.opener().click(); await flushRestore();
+  expect(f.panel()).toBeTruthy(); expect(f.panel().contains(document.activeElement)).toBe(true);
+  f.back();
   expect(document.activeElement).toBe(f.opener());
   expect(f.previewLayout).not.toHaveBeenCalled();
   expect(unrelated).not.toHaveBeenCalled();
+  // Only the press which could open the layouts read it.
+  expect(latest).toHaveBeenCalledExactlyOnceWith(initial.binding);
   expect(f.other).not.toHaveBeenCalled();
 });

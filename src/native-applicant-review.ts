@@ -54,9 +54,15 @@ export function createApplicantReview(call: Call = invoke, correlation = newGoal
   };
 }
 
+/** Why a confirmation which certainly stored nothing was refused. */
+export type SetupRefusal = 'watch_limit' | 'busy' | 'unverified';
+const isRefusal = (value: unknown): value is SetupRefusal =>
+  value === 'watch_limit' || value === 'busy' || value === 'unverified';
+
 export type NamedEnrollmentResult =
   | { status: 'ready' | 'held' | 'unknown' }
-  | { status: 'original' | 'pending'; reviewId: string }
+  | { status: 'original' | 'pending' | 'unfinished'; reviewId: string }
+  | { status: 'not_set_up'; reviewId: string; cause: SetupRefusal }
   | { status: 'confirmed'; reviewId: string; presentation: ApplicantReviewPresentation; restartVerified?: boolean; writingPrepared?: boolean };
 
 export function createApplicantEnrollment(call: Call = invoke, purpose: EnrollmentPurpose = 'profile') {
@@ -72,7 +78,10 @@ export function createApplicantEnrollment(call: Call = invoke, purpose: Enrollme
           return { status: 'original', reviewId: result.reviewId };
         }
       } else if (result.reviewId === expected) {
-        if (result.status === 'pending') return { status: 'pending', reviewId: expected };
+        if (result.status === 'pending' || result.status === 'unfinished') return { status: result.status, reviewId: expected };
+        if (result.status === 'not_set_up' && isRefusal(result.cause)) {
+          return { status: 'not_set_up', reviewId: expected, cause: result.cause };
+        }
         if (result.status === 'confirmed' && record(result.receipt)
             && isGoalId(result.receipt.operationId) && isGoalId(result.receipt.applicantId)
             && isGoalId(result.receipt.enrollmentGeneration) && isGoalId(result.receipt.selectionGeneration)) {

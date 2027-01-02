@@ -378,12 +378,31 @@ fn resolved_account(user: u32) -> Option<String> {
                 &mut result,
             )
         };
-        // The name points into the buffer, which is still held here.
-        let name = (status == 0 && !result.is_null())
-            .then(|| unsafe { text((*result).pw_name) })
-            .flatten();
-        (status, name)
+        if status != 0 || result.is_null() {
+            return (status, None);
+        }
+        // The lookup filled the entry, whose name points into the buffer,
+        // which is still held here.
+        let entry = unsafe { entry.assume_init() };
+        (status, unsafe { text(entry.pw_name) })
     })
+}
+
+/// # Safety
+/// The name and the list of members of `entry` must be null or point to
+/// terminated strings, and the list must end with a null pointer.
+unsafe fn named_members(entry: &libc::group) -> Option<(String, Vec<String>)> {
+    let mut members = Vec::new();
+    let mut member = entry.gr_mem;
+    while !member.is_null() {
+        let name = unsafe { *member };
+        if name.is_null() {
+            break;
+        }
+        members.push(unsafe { text(name) }?);
+        member = unsafe { member.add(1) };
+    }
+    Some((unsafe { text(entry.gr_name) }?, members))
 }
 
 fn resolved_group(group: u32) -> Option<(String, Vec<String>)> {
@@ -399,18 +418,13 @@ fn resolved_group(group: u32) -> Option<(String, Vec<String>)> {
                 &mut result,
             )
         };
-        let found = (status == 0 && !result.is_null())
-            .then(|| unsafe {
-                let mut members = Vec::new();
-                let mut member = (*result).gr_mem;
-                while !member.is_null() && !(*member).is_null() {
-                    members.push(text(*member)?);
-                    member = member.add(1);
-                }
-                Some((text((*result).gr_name)?, members))
-            })
-            .flatten();
-        (status, found)
+        if status != 0 || result.is_null() {
+            return (status, None);
+        }
+        // The lookup filled the entry, which points into the buffer, which is
+        // still held here.
+        let entry = unsafe { entry.assume_init() };
+        (status, unsafe { named_members(&entry) })
     })
 }
 

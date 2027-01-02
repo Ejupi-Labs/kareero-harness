@@ -16,12 +16,16 @@ class OrdinarySavedPageBuild(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read\n\njobs:", workflow)
 
     def test_isolated_target_builds_main_and_its_pull_requests_from_the_event_revision(self):
-        # Nothing else builds the optional workspace, so no condition may narrow these events.
+        # Nothing else builds the optional workspace, so no condition may narrow these events, except for a
+        # push to main whose tree already passed as a pull request.
         self.assertIn("\n  push:\n    branches:\n      - main\n", self.workflow)
         self.assertIn("\n  pull_request:\n    branches: [main]\n", self.workflow)
-        # The one condition lets a manual start choose another part; push and pull request always run.
-        selection = ("    if: github.event_name != 'workflow_dispatch' || inputs.part == '' || "
-                     "inputs.part == 'everything' || inputs.part == 'others'\n")
+        # The one condition lets a manual start choose another part; otherwise only that answer leaves it out.
+        selection = ("    needs: already-checked\n"
+                     "    if: >-\n"
+                     "      !cancelled() && needs.already-checked.outputs.already_checked != 'true' &&\n"
+                     "      (github.event_name != 'workflow_dispatch' || inputs.part == '' || "
+                     "inputs.part == 'everything' || inputs.part == 'others')\n")
         self.assertEqual(self.job.count(selection), 1)
         job = self.job.replace(selection, "")
         self.assertNotRegex(job, r"(?m)^    (if|needs):")

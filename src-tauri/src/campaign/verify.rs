@@ -1064,7 +1064,8 @@ fn load_matching_observation(
         .prepare(
             "WITH posting_slots(attempt, position) AS (
                 SELECT attempts.id, CAST(receipts.key AS TEXT)
-                FROM attempts CROSS JOIN json_each(attempts.evidence,'$.postings') AS receipts
+                FROM attempts CROSS JOIN json_each(CASE WHEN json_valid(attempts.evidence)
+                    THEN attempts.evidence ELSE '{}' END,'$.postings') AS receipts
                 WHERE receipts.type='object'
                 UNION
                 SELECT substr(requests.id,length(?3)+2,36), substr(requests.id,length(?3)+39)
@@ -1072,13 +1073,15 @@ fn load_matching_observation(
                     AND substr(requests.id,length(?3)+38,1)=':'
              )
              SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
-                COALESCE(attempts.evidence,'{}'),
+                CASE WHEN json_valid(attempts.evidence) THEN attempts.evidence ELSE '{}' END,
                 CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,
-                json_extract(campaigns.plan,'$.goalId'),
+                CASE WHEN json_valid(campaigns.plan)
+                    THEN json_extract(campaigns.plan,'$.goalId') END,
                 producer.digest, producer.receipt
          FROM posting_slots slots JOIN attempts ON attempts.id=slots.attempt
          JOIN campaigns ON campaigns.id=attempts.campaign
-         LEFT JOIN json_each(attempts.evidence,'$.postings') AS receipts ON CAST(receipts.key AS TEXT)=slots.position
+         LEFT JOIN json_each(CASE WHEN json_valid(attempts.evidence)
+             THEN attempts.evidence ELSE '{}' END,'$.postings') AS receipts ON CAST(receipts.key AS TEXT)=slots.position
          LEFT JOIN requests producer ON producer.id=?3 || ':' || attempts.id || ':' || slots.position
          WHERE attempts.id IS NOT ?1
             OR json_extract(CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,'$.id') IS NOT ?2",

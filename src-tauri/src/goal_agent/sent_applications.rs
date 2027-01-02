@@ -3,6 +3,7 @@
 //! nothing.
 use super::{
     companion_application::State as FormState,
+    delivery_reports::{self, Answer, Saved},
     store::Store,
     types::{DeliveryStatus, Result, Session},
 };
@@ -27,8 +28,23 @@ pub(crate) enum Record {
     GoalApplications { application_id: String },
     /// An email an automatic approval sent, under Manage Gmail approvals.
     GmailApprovals,
-    /// A submitted browser form, on the page of its saved documents.
-    FormPage { packet: Operation },
+    /// A browser form which was submitted, or which the person reported on, on
+    /// the page of its saved documents.
+    FormPage {
+        packet: Operation,
+        /// Absent for a submission which Kareero made itself.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reported: Option<Reported>,
+    },
+}
+
+/// What the person answered about a filled form which Kareero did not submit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reported {
+    Submitted,
+    NotSure,
+    Unreadable,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -110,7 +126,7 @@ pub(crate) fn read(root: &Path) -> Result<SentApplications> {
             ..
         } = rows;
         for form in &mut forms {
-            if let Record::FormPage { packet } = &form.record {
+            if let Record::FormPage { packet, .. } = &form.record {
                 form.role = documents::check(root, packet)
                     .ok()
                     .flatten()
@@ -179,6 +195,24 @@ fn rows_of<'a>(found: &'a mut Vec<(String, GoalRows)>, goal: &str) -> &'a mut Go
     &mut found[at].1
 }
 
+/// A form which the person reported on was not submitted by Kareero. Histories
+/// from before reports have no place for one.
+fn reported(db: &Connection, goal: &str, attempt: &str) -> Result<Option<Reported>> {
+    if db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+        return Ok(None);
+    }
+    Ok(match delivery_reports::read(db, goal, attempt)? {
+        Saved::None => None,
+        Saved::Answered(_, last) => Some(match last.answer {
+            Answer::Submitted => Reported::Submitted,
+            Answer::NotSure => Reported::NotSure,
+            // Such an answer stops the form, which is then not listed here.
+            Answer::NotSubmitted => Reported::Unreadable,
+        }),
+        Saved::Unreadable => Some(Reported::Unreadable),
+    })
+}
+
 /// Each kind is read latest first. A record which cannot be read marks its goal.
 fn read_history(db: &Connection, found: &mut Vec<(String, GoalRows)>) -> Result<()> {
     let mut query = db.prepare("SELECT goal_id,state FROM sessions ORDER BY rowid DESC")?;
@@ -210,11 +244,16 @@ fn read_history(db: &Connection, found: &mut Vec<(String, GoalRows)>) -> Result<
         }
         for form in session.companion_applications.into_iter().rev() {
             if matches!(form.state, FormState::Uncertain | FormState::Confirmed) {
+                let reported = match form.state {
+                    FormState::Uncertain => reported(db, &goal, &form.attempt_id.to_string())?,
+                    _ => None,
+                };
                 rows.forms.push(Row {
                     role: None,
                     confirmed: form.state == FormState::Confirmed,
                     record: Record::FormPage {
                         packet: form.binding.packet,
+                        reported,
                     },
                 });
             }

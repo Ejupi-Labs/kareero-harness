@@ -112,6 +112,19 @@ describe('sent applications under Today, Applications', () => {
     expect(document.activeElement?.textContent).toBe('Applications');
   });
 
+  it.each([
+    ['submitted', 'Filled-in browser form. You reported that you submitted it yourself.'],
+    ['not_sure', 'Filled-in browser form. You reported that you are not sure whether you submitted it.'],
+    ['unreadable', 'Filled-in browser form. Kareero cannot read what you answered about it.'],
+  ])('says what the person reported about a filled form, not that Kareero submitted it: %s', async (reported, words) => {
+    const page = view(() => ({ applications: [{ ...rows.applications[2], reported } as SentApplications['applications'][number]], unreadableGoals: [] }));
+    await page.open();
+    expect([...page.root.querySelectorAll('.application-list li p')].map(node => node.textContent))
+      .toEqual(['Pastry cook · Synthetic bakery goal', words + ' Not confirmed as sent.']);
+    expect(page.main()).not.toContain('Submitted with a browser form');
+    expect(page.named('Open that browser form')).toBeDefined();
+  });
+
   it('says that none are recorded only of what was read', async () => {
     const page = view(() => ({ applications: [], unreadableGoals: [] }));
     await page.open();
@@ -134,6 +147,30 @@ describe('sent applications under Today, Applications', () => {
     await page.press('Open imported application history');
     expect(document.activeElement?.textContent).toBe('Imported application history');
     await page.press('Back');
+    expect(page.main()).toContain('Your imported application history is not part of this list.');
+    expect(document.activeElement?.textContent).toBe('Applications');
+  });
+
+  it('names below a list what it leaves out', async () => {
+    const page = view(() => ({ ...rows, importedHistory: true, ownReports: true }));
+    await page.open();
+    const lines = [...page.root.querySelectorAll('.application-followup > p')].map(node => node.textContent);
+    expect(lines).toEqual(['Your imported application history is not part of this list.',
+      'Applications which you reported yourself are not part of this list.']);
+    expect(page.root.querySelectorAll('.application-list li')).toHaveLength(3);
+    await page.press('Open imported application history');
+    expect(document.activeElement?.textContent).toBe('Imported application history');
+  });
+
+  it('opens Settings from the imported history and returns to the list', async () => {
+    const page = view(() => ({ applications: [], unreadableGoals: [], importedHistory: true }));
+    await page.open();
+    await page.press('Open imported application history');
+    page.root.querySelector<HTMLButtonElement>('[data-action="settings"]')!.click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Settings');
+    page.root.querySelector<HTMLButtonElement>('[data-action="back-settings"]')!.click();
+    await flush();
     expect(page.main()).toContain('Your imported application history is not part of this list.');
     expect(document.activeElement?.textContent).toBe('Applications');
   });

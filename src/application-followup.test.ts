@@ -360,10 +360,13 @@ test('a follow-up failure leaves the approval readable and its status independen
   await vi.waitFor(() => expect(output()).toContain('Follow-up is unavailable.'));
   button(openOriginal).click();
   await vi.waitFor(() => expect(output()).toContain('Earlier profile'));
+  const restart = 'If it still cannot be read, close Kareero and open it again.';
+  expect(output()).not.toContain(restart);
   button('Try reading follow-up again').click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(4));
   expect(output()).toContain('Earlier profile');
   expect(output()).toContain('Follow-up is unavailable.');
+  await vi.waitFor(() => expect(output()).toContain(restart));
   expect(output()).not.toContain('Private error detail');
   expect(call.mock.calls.filter(([name]) => name === 'read_approved_application')).toHaveLength(1);
 });

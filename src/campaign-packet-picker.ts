@@ -1,3 +1,4 @@
+import type { ContactAccess } from './document-contact-notices';
 import type { GraphicalFileReference } from './campaign-cv-graphical-action';
 import { invoke } from '@tauri-apps/api/core';
 import type { PacketContext, PacketReceipt } from './campaign-document-packet';
@@ -19,7 +20,7 @@ type Candidate = {
   officialIdentity: PublicationIdentity;
 };
 type MountDelivery = (host: HTMLElement, receipt: PacketReceipt, back: () => void) => { dispose(): void };
-type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onImportCv?: (returned: () => void) => void; announce: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Invoke };
+type Options = WritingPreferenceAccess & { cvDraftWorkspace?: CvDraftWorkspace; correctSource?: OpenCareerProfile; mountDelivery?: MountDelivery; goalId: string; goalTitle?: string; target?: PacketEntryTarget; onBack: () => void; onLetterHistory?: (anchor: LetterHistoryAnchor) => void; onGraphicalHistory?: (file: GraphicalFileReference) => void; onReviewEmail?: (packet: PacketReceipt) => void; onImportCv?: (returned: () => void) => void; contactDetails?: ContactAccess; announce: (message: string) => void; appStatus?: HTMLElement; appStatusPublication?: () => AppStatusPublication | undefined; call?: Invoke };
 
 function digest(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -378,7 +379,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
         if (!disposed && packet === next && !delivery && file.goalId === options.goalId) options.onGraphicalHistory?.(file);
       }),
       writingPreferences: options.writingPreferences, onWritingCareerProfile: options.onWritingCareerProfile,
-      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, onReviewEmail: options.onReviewEmail, onImportCv: options.onImportCv, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
+      announce: options.announce, appStatus: options.appStatus, appStatusPublication: options.appStatusPublication, onReviewEmail: options.onReviewEmail, onImportCv: options.onImportCv, contactDetails: options.contactDetails, cvDraftWorkspace: options.cvDraftWorkspace, correctSource: options.correctSource, call,
       publication: currentPanta?.observation, letterPublication,
       checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,
       onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {

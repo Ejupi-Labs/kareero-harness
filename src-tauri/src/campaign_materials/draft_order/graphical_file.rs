@@ -3,6 +3,7 @@ use super::{
     commit_with_live_authority, layout_preview, read_with_store,
     retained_photo::{self, Decision as Photo, Evidence},
 };
+use crate::packet_export::same_parts::holds_the_same_parts;
 use crate::{
     campaign::Error,
     campaign_materials::{
@@ -210,11 +211,12 @@ impl Frozen {
         })
     }
 
-    fn matches(&self, current: &layout_preview::Composition) -> bool {
+    /// Whether today's composition is of the same sources and holds what the
+    /// reviewed file holds. Reading the record proves that file's digest.
+    fn describes(&self, reviewed: &[u8], current: &layout_preview::Composition) -> bool {
         self.draft == current.draft
             && self.parent == current.parent
-            && self.byte_length == current.byte_length
-            && self.content_digest == current.content_digest
+            && holds_the_same_parts(reviewed, &current.bytes)
     }
 }
 
@@ -827,16 +829,18 @@ fn review(
                     layout_preview::compose_current(root, db, &composition, selected)?;
                 let picture =
                     retained_photo::include_confirmed(db, &composition, photo, &mut current)?;
+                // A review which was made keeps its own file and digest, which
+                // this request named above.
                 if current.draft.request.facts.is_empty()
-                    || current.content_digest != content_digest
-                    || current.byte_length != byte_length
+                    || existing.is_none()
+                        && (current.content_digest != content_digest
+                            || current.byte_length != byte_length)
                 {
                     return Err(Error::ReviewUnavailable);
                 }
                 if let Some(record) = existing {
                     if record.frozen.picture != picture
-                        || !record.frozen.matches(&current)
-                        || record.bytes != current.bytes
+                        || !record.frozen.describes(&record.bytes, &current)
                     {
                         return Err(Error::StoreUnavailable);
                     }
@@ -967,8 +971,7 @@ fn save_on_page_with_hook(
                     &mut current,
                 )?;
                 if record.frozen.picture != picture
-                    || !record.frozen.matches(&current)
-                    || record.bytes != current.bytes
+                    || !record.frozen.describes(&record.bytes, &current)
                 {
                     return Err(Error::ReviewUnavailable);
                 }

@@ -50,7 +50,9 @@ fn assert_scope_held(
 ) {
     assert!(matches!(
         owner.check_named(config, location, original),
-        NamedEnrollmentResult::Held | NamedEnrollmentResult::Pending { .. }
+        NamedEnrollmentResult::Held
+            | NamedEnrollmentResult::Pending { .. }
+            | NamedEnrollmentResult::Unfinished { .. }
     ));
 }
 

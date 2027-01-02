@@ -3,11 +3,13 @@ use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
 mod application_ways;
 mod captured_packet_attachments;
+mod contact_details_requests;
 mod employer_replies;
 mod employer_reply_journey;
 mod excluded_employers;
 #[cfg(target_os = "linux")]
 mod expiring_batch_transport;
+pub(crate) mod filled_forms;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
 mod saved_answers;
@@ -2599,15 +2601,22 @@ pub(crate) fn exercise_companion_claim(
         )
         .is_err()
     );
-    let stopped =
-        companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
+    let stopped = companion_application::stop(
+        root,
+        &goal,
+        &stop_request(placement.revision),
+        super::delivery_reports::Answer::NotSubmitted,
+    )
+    .unwrap();
     assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
     {
         use super::application_ways::{SavedPacket, describe};
         let operation = binding.packet.clone();
         let packet = SavedPacket::Documents { operation };
         let stopped = describe(root, &packet, || Browser::Paired).unwrap();
-        assert!(stopped.form == Form::AttemptRecorded);
+        // A stopped form was not sent, so the documents are answered like any others.
+        // The posting of this fixture is not one whose page Kareero fills in.
+        assert!(stopped.form == Form::NoneSupported);
     }
     assert!(
         companion_application::complete_placement(
@@ -2812,7 +2821,9 @@ pub(crate) fn exercise_companion_claim(
             .applications
             .into_iter()
             .filter_map(|row| match row.record {
-                Record::FormPage { packet } => Some((row.confirmed, packet, row.role.is_some())),
+                Record::FormPage { packet, .. } => {
+                    Some((row.confirmed, packet, row.role.is_some()))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -2864,7 +2875,7 @@ pub(crate) fn exercise_companion_claim(
     assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
     assert!(matches!(
         submitted.earlier.applications.as_slice(),
-        [Listed::FormPage { sent, packet }] if sent.confirmed && *packet == binding.packet
+        [Listed::FormPage { sent, packet, filled_only: false }] if sent.confirmed && *packet == binding.packet
     ));
     let verified = companion_application::status(root, &goal, attempt).unwrap();
     assert_eq!(verified.receipt.unwrap(), done);

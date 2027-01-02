@@ -19,6 +19,14 @@ const sentBy: Record<SentApplication['listed'], string> = {
   gmail_approvals: 'Sent through Gmail by an automatic approval.',
   form_page: 'Submitted with a browser form.',
 };
+// Kareero filled in such a form and did not submit it, so only the person's words are said.
+const reportedForm = {
+  submitted: 'Filled-in browser form. You reported that you submitted it yourself.',
+  not_sure: 'Filled-in browser form. You reported that you are not sure whether you submitted it.',
+  unreadable: 'Filled-in browser form. Kareero cannot read what you answered about it.',
+};
+const howSent = (item: SentApplication) =>
+  item.listed === 'form_page' && item.reported ? reportedForm[item.reported] : sentBy[item.listed];
 /** The screens which hold the records of Gmail and browser applications. */
 export type SentApplicationRecords = {
   /** Open the goal which holds the record of a Gmail application. */
@@ -115,17 +123,27 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
     const sentKey = (item: SentApplication, index: number) => item.goalId + ':' + (item.listed === 'goal_applications'
       ? item.applicationId : item.listed === 'form_page' ? item.packet.packetVersionId : index);
     const lookFirst = 'look in the sent mail of your Gmail account and, for an application made in the browser, on the site of the employer.';
+    const notInList = 'Your imported application history is not part of this list.';
+    function importedHistory() {
+      const nodes: HTMLElement[] = [make('p', notInList)];
+      if (records) {
+        const control = button('Open imported application history', () => records.openImportedHistory(control));
+        nodes.push(actions(control));
+      }
+      return nodes;
+    }
+    /** The records which a list does not hold, in one short line each below it. */
+    function leftOut(sent: SentApplications) {
+      return [
+        ...(sent.importedHistory ? importedHistory() : []),
+        ...(sent.ownReports ? [make('p', 'Applications which you reported yourself are not part of this list.')] : []),
+      ];
+    }
     /** That nothing was recorded, said only of what was read, and what the list leaves out. */
     function emptyList(sent: SentApplications) {
       const area = make('section');
       area.append(make('p', 'Kareero has recorded no application sent by Gmail or in the browser.'));
-      if (sent.importedHistory) {
-        area.append(make('p', 'Your imported application history is not part of this list.'));
-        if (records) {
-          const control = button('Open imported application history', () => records.openImportedHistory(control));
-          area.append(actions(control));
-        }
-      }
+      if (sent.importedHistory) area.append(...importedHistory());
       if (sent.ownReports) area.append(make('p', 'Applications which you reported yourself are not part of this list. To read a report, go back to Today, open its goal and choose Application history beside the listing.'));
       return area;
     }
@@ -152,7 +170,7 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
         const row = make('li');
         const name = make('p', (item.role ?? 'Saved job') + ' · ' + (item.goalTitle || 'Saved goal'));
         name.id = 'sent-application-' + index;
-        const state = make('p', sentBy[item.listed] + (item.confirmed ? ' Confirmed as sent.' : ' Not confirmed as sent.'));
+        const state = make('p', howSent(item) + (item.confirmed ? ' Confirmed as sent.' : ' Not confirmed as sent.'));
         state.id = name.id + '-state';
         row.append(name, state);
         if (records) {
@@ -245,12 +263,13 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
             rows.append(row);
           });
           const footer = actions(button('Back to Today', backToToday));
+          const below = sent && (withSent || applications.length) ? leftOut(sent) : [];
           if (shown < applications.length) footer.prepend(button('Show earlier applications', () => {
             const first = shown;
             shown += 20;
             renderPage(first);
           }));
-          body.replaceChildren(...parts, footer);
+          body.replaceChildren(...parts, ...below, footer);
           const target = refocus ? controls.get(refocus) : start > 0 ? controls.get(applications[start]?.attemptId) : undefined;
           if (start > 0 || shownMore) target?.focus();
           else focusAfter(previous, target || heading);
@@ -389,15 +408,20 @@ export function createApplicationFollowup(api: ApplicationFollowupAdapter, makeI
       };
 
       observing = {attemptId: attempt.attemptId, refresh: () => { if (current(owner)) void refresh(); }};
+      // A start ends a save which was stopped while Kareero stayed open.
+      let unread = false;
       async function refresh(message = '') {
         try {
           const snapshot = await api.read(attempt);
+          unread = false;
           if (current(owner)) render(snapshot, message);
         } catch {
           if (!current(owner)) return;
           const previous = doc.activeElement;
           const hadFocus = local.contains(previous);
-          status.textContent = 'Follow-up is unavailable. The original delivery evidence is shown above.';
+          status.textContent = 'Follow-up is unavailable. The original delivery evidence is shown above.'
+            + (unread ? ' If it still cannot be read, close Kareero and open it again.' : '');
+          unread = true;
           const retry = button('Try reading follow-up again', () => void refresh());
           local.replaceChildren(actions(retry));
           if (hadFocus) focusAfter(previous, retry);

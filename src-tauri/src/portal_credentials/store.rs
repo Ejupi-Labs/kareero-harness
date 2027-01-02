@@ -2,15 +2,48 @@ use super::broker::{Attempt, ClaimRecord, Phase, Purpose};
 use super::inventory::PageRequest;
 use super::types::*;
 use crate::store_file::{StoreFile, directory_exists};
+use ordinary_store::{
+    first_save::{Found, OrdinaryStore},
+    save_durably,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DATABASE: &str = "credentials.sqlite3";
 const LEASE: &str = "credentials.lock";
+/// How long the tries to take a busy lock go on.
+const LEASE_WAIT: Duration = Duration::from_millis(500);
+const STORE: OrdinaryStore<'static> = OrdinaryStore {
+    folder: "portal-credentials",
+    file_name: DATABASE,
+    application_id: 0,
+    versions: &[1, 2],
+    owner_only: true,
+};
+/// The tables of format 1.
+const CREDENTIAL_TABLES: &str = "CREATE TABLE credentials(
+    id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
+    account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
+);
+CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);";
+/// What format 2 adds.
+const ATTEMPT_TABLES: &str = "CREATE TABLE credential_attempts(
+    id TEXT PRIMARY KEY, purpose TEXT NOT NULL, authority_ref TEXT NOT NULL,
+    origin TEXT NOT NULL, realm TEXT NOT NULL, account TEXT NOT NULL,
+    holds_registration INTEGER NOT NULL, body TEXT NOT NULL
+);
+CREATE UNIQUE INDEX credential_registration_identity
+    ON credential_attempts(origin, realm, account) WHERE holds_registration=1;
+CREATE UNIQUE INDEX credential_sign_in_authority
+    ON credential_attempts(authority_ref) WHERE purpose='sign_in';
+CREATE TABLE credential_claims(
+    action_id TEXT PRIMARY KEY, ready_ref TEXT UNIQUE, attempt_ref TEXT NOT NULL,
+    operation TEXT NOT NULL, UNIQUE(attempt_ref, operation)
+);";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +111,12 @@ impl Entry {
     }
 }
 
+/// End a save of the catalog which a stopped process left unfinished. A busy or
+/// unknown file stays unchanged.
+pub fn end_stopped_save(profile: &Path) {
+    let _ = STORE.end_stopped_save(profile);
+}
+
 pub struct Store {
     database: Connection,
     version: u32,
@@ -134,11 +173,25 @@ fn acquire(root: &Path) -> Result<(File, StoreFile)> {
     {
         return Err(Failure::Unavailable);
     }
-    handle.try_lock().map_err(|_| Failure::Unavailable)?;
-    Ok((handle, bound))
+    // A child process which is starting holds a copy of the lock for a moment.
+    let mut deadline = None;
+    loop {
+        match handle.try_lock() {
+            Ok(()) => return Ok((handle, bound)),
+            Err(fs::TryLockError::WouldBlock)
+                if Instant::now()
+                    < *deadline.get_or_insert_with(|| Instant::now() + LEASE_WAIT) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return Err(Failure::Unavailable),
+        }
+    }
 }
 
 impl Store {
+    /// A reader finds no catalog where nothing was saved, also where the first
+    /// save did not finish; a writer publishes or fills a new one first.
     pub fn open(profile: &Path, write: bool) -> Result<Option<Self>> {
         let root = profile.join("portal-credentials");
         if !profile.is_absolute() {
@@ -173,19 +226,17 @@ impl Store {
         } else {
             (None, None)
         };
-        let path = root.join(DATABASE);
-        let create = !exists(&path)?;
-        if create {
-            for suffix in ["-journal", "-wal", "-shm"] {
-                if exists(&root.join(format!("{DATABASE}{suffix}")))? {
-                    return Err(Failure::Unavailable);
-                }
-            }
-            if !write {
-                return Ok(None);
-            }
-            new_file(&path).map_err(|_| Failure::Unavailable)?;
+        if write {
+            STORE
+                .create(profile, |db| {
+                    db.execute_batch(CREDENTIAL_TABLES)?;
+                    db.execute_batch(ATTEMPT_TABLES)
+                })
+                .map_err(|_| Failure::Unavailable)?;
+        } else if STORE.look(profile) != Found::Store {
+            return Ok(None);
         }
+        let path = root.join(DATABASE);
         let file = StoreFile::bind(&root, DATABASE, true).map_err(|_| Failure::Unavailable)?;
         if exists(&root.join(format!("{DATABASE}-journal")))? {
             StoreFile::bind(&root, &format!("{DATABASE}-journal"), true)
@@ -199,11 +250,11 @@ impl Store {
                 OpenFlags::SQLITE_OPEN_READ_ONLY
             };
         #[cfg(windows)]
-        file.rollback_header(write)
+        file.rollback_header(false)
             .map_err(|_| Failure::Unavailable)?;
         let database = Connection::open_with_flags(&path, flags)?;
         #[cfg(unix)]
-        file.rollback_header(&database, write)
+        file.rollback_header(&database, false)
             .map_err(|_| Failure::Unavailable)?;
         database.busy_timeout(Duration::from_secs(2))?;
         let journal: String =
@@ -212,47 +263,15 @@ impl Store {
             return Err(Failure::Unavailable);
         }
 
-        // A crash after allocating the empty file can resume initialization under the lease.
-        let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if write {
-            database.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
-            if version == 0 {
-                let objects: u32 =
-                    database
-                        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-                if objects != 0 {
-                    return Err(Failure::Unavailable);
-                }
-                database.execute_batch(
-                    "BEGIN IMMEDIATE;
-                    CREATE TABLE credentials(
-                        id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
-                        account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
-                    );
-                    CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);
-                    PRAGMA user_version=1;
-                    COMMIT;",
-                )?;
-            }
-            if version <= 1 {
-                database.execute_batch(
-                    "BEGIN IMMEDIATE;
-                    CREATE TABLE credential_attempts(
-                        id TEXT PRIMARY KEY, purpose TEXT NOT NULL, authority_ref TEXT NOT NULL,
-                        origin TEXT NOT NULL, realm TEXT NOT NULL, account TEXT NOT NULL,
-                        holds_registration INTEGER NOT NULL, body TEXT NOT NULL
-                    );
-                    CREATE UNIQUE INDEX credential_registration_identity
-                        ON credential_attempts(origin, realm, account) WHERE holds_registration=1;
-                    CREATE UNIQUE INDEX credential_sign_in_authority
-                        ON credential_attempts(authority_ref) WHERE purpose='sign_in';
-                    CREATE TABLE credential_claims(
-                        action_id TEXT PRIMARY KEY, ready_ref TEXT UNIQUE, attempt_ref TEXT NOT NULL,
-                        operation TEXT NOT NULL, UNIQUE(attempt_ref, operation)
-                    );
-                    PRAGMA user_version=2;
-                    COMMIT;",
-                )?;
+            save_durably(&database, "main")?;
+            database.execute_batch("PRAGMA secure_delete=ON;")?;
+            let version: u32 =
+                database.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version == 1 {
+                database.execute_batch(&format!(
+                    "BEGIN IMMEDIATE;{ATTEMPT_TABLES}PRAGMA user_version=2;COMMIT;"
+                ))?;
             }
         }
         let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -522,6 +541,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod first_save;
 
     #[test]
     fn a_version_one_catalog_upgrades_without_rewriting_existing_credentials() {
