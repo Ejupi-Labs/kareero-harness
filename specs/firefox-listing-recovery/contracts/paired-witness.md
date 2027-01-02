@@ -176,7 +176,7 @@ The commands use full paths. They carry `XDG_DATA_HOME` if it is set. For Chrome
 
 When the commands cannot reach the recorded registration, or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration which exist. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
 
-A folder reached through a link stops the printed commands too, until the real folder is there again; the reason names it.
+A folder reached through a link stops the printed commands too, until the real folder is there again. The warning or the refused command names the link.
 
 `status` writes nothing. It reads the record and the three files and is silent when the pairing has the receiver of the active release and the other two files are as recorded. Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
 
