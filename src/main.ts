@@ -1744,7 +1744,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings', opener?: HTMLButtonElement) {
-    if (isSettingsRoute(route)) return;
+    if (isSettingsRoute(route)) {
+      // Career documents opened from another page stands outside Settings, so Settings opens from it too.
+      const page = route;
+      if (page.kind === 'career-documents' && page.direct) leaveCurrentGoal(() => {
+        epoch++;
+        route = { ...page, kind, direct: kind === 'connections', focus: null };
+        render('settings-heading');
+      }, opener, undefined, true);
+      return;
+    }
     const companyPage = route.kind === 'followed-companies';
     const from = route.kind === 'followed-companies' ? route.from : route;
     const active = doc.activeElement;

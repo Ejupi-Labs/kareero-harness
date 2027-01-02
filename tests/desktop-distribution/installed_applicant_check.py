@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 
 from linux_installed import unpack
@@ -64,6 +65,21 @@ HISTORY_FRAME_BYTES = 146
 VISIBLE_TEXT_ROLES = {"paragraph", "label", "heading", "text", "static", "status bar", "alert", "button",
                       "push button", "entry", "check box", "list item", "description term", "description value",
                       "section-text"}
+# What the page can show after a confirmation, most specific first. A result holds the name, never the text.
+CONFIRMED = "Applicant confirmed for this workspace."
+CONFIRMATION_SENTENCES = (
+    ("confirmed-writing-ready", CONFIRMED + " You can now set writing preferences in Settings."),
+    ("confirmed-writing-unavailable", CONFIRMED + " Writing preferences are unavailable."),
+    ("confirmed-without-restart-check", CONFIRMED + " Restart verification is unavailable."),
+    ("confirmed-alone", CONFIRMED),
+    ("not-yet-confirmed", "Applicant setup could not yet be confirmed."),
+    ("still-confirming", "Confirming this applicant\u2026"),
+    ("not-verified", "This workspace\u2019s applicant could not be verified."),
+    ("not-pressed", "Proposed applicant"),
+)
+SENTENCE_NAMES = {name for name, _ in CONFIRMATION_SENTENCES} | {"none-of-these", "page-not-readable"}
+ENROLLMENT_STEPS = {"nothing-written", "preparation-started", "enrollment-started", "enrollment-recorded", "writing-store-started",
+                    "writing-store-recorded", "unreadable"}
 
 
 class CheckFailure(Exception):
@@ -97,6 +113,91 @@ def visible_text(tree, viewport):
     return " ".join(" ".join(observed).split())
 
 
+def confirmation_sentence(tree, viewport):
+    """Name the sentence on the page, looking outside the window only when none is inside it."""
+    if not tree:
+        return "page-not-readable", False
+    anywhere = " ".join(" ".join(part for node in tree for part in (node["name"], node["text"])).split())
+    for in_view, text in ((True, visible_text(tree, viewport)), (False, anywhere)):
+        for name, sentence in CONFIRMATION_SENTENCES:
+            if sentence in text:
+                return name, in_view
+    return "none-of-these", False
+
+
+def enrollment_step(config):
+    """The furthest step of saving which is on disk. Only this name leaves the records."""
+    control = config / "applicant-enrollment"
+    try:
+        owner = control / "writing-preferences.owner.json"
+        if os.path.lexists(owner):
+            return "writing-store-recorded" if owner.read_bytes().count(b"\n") >= 2 else "writing-store-started"
+        settlement = control / "applicant-settlement"
+        if os.path.lexists(settlement) and b"kareero-settlement-complete-v1\n" in settlement.read_bytes():
+            return "enrollment-recorded"
+        if os.path.lexists(control / "original.json"):
+            return "enrollment-started"
+        return "preparation-started" if os.path.lexists(control) else "nothing-written"
+    except OSError:
+        return "unreadable"
+
+
+def last_write_ms(config, workspace, pressed):
+    """Milliseconds from the press to the newest applicant record, if one was written since."""
+    newest = None
+    try:
+        for root in (config / "applicant-enrollment", *workspace.glob("applicant-registry-*")):
+            for path in (root, *root.rglob("*")):
+                try:
+                    written = path.lstat().st_mtime
+                except FileNotFoundError:
+                    # Renamed or removed while read. Its folder still shows the write.
+                    continue
+                # File times can trail the clock by a few milliseconds.
+                if written >= pressed - 0.1 and (newest is None or written > newest):
+                    newest = written
+    except OSError:
+        return None
+    return None if newest is None else max(0, round((newest - pressed) * 1000))
+
+
+def confirmation_record(app, config, workspace):
+    """What was seen after the press. Recording never changes the route's own result."""
+    try:
+        pressed = app.confirm_pressed
+        if type(pressed) is not float:
+            return None
+        seen = max(0, round((time.time() - pressed) * 1000))
+        try:
+            sentence, in_view = app.confirmation_shown()
+        except Exception:
+            sentence, in_view = "page-not-readable", False
+        # What the wait saw stays when the window can no longer be read.
+        first_seen = {name: max(0, round((first - pressed) * 1000)) for name, first in app.sentences_seen.items()}
+        record = {"sentence": sentence, "inView": in_view, "step": enrollment_step(config),
+                  "shownMs": first_seen.get(sentence), "firstSeenMs": first_seen, "seenMs": seen,
+                  "writtenMs": last_write_ms(config, workspace, pressed)}
+        return record if valid_confirmation(record) else None
+    except Exception:
+        return None
+
+
+def valid_confirmation(record):
+    def milliseconds(value):
+        return type(value) is int and 0 <= value <= 600_000
+
+    return record is None or (
+        isinstance(record, dict) and set(record) == {"sentence", "inView", "step", "shownMs", "firstSeenMs", "seenMs", "writtenMs"}
+        and isinstance(record["sentence"], str) and record["sentence"] in SENTENCE_NAMES
+        and type(record["inView"]) is bool
+        and isinstance(record["step"], str) and record["step"] in ENROLLMENT_STEPS
+        and (record["shownMs"] is None or milliseconds(record["shownMs"]))
+        and isinstance(record["firstSeenMs"], dict) and set(record["firstSeenMs"]) <= SENTENCE_NAMES
+        and all(map(milliseconds, record["firstSeenMs"].values()))
+        and milliseconds(record["seenMs"])
+        and (record["writtenMs"] is None or milliseconds(record["writtenMs"])))
+
+
 def confirmation_time(text, expected=None):
     found = set(re.findall(r"Confirmed (\d{4}-\d{2}-\d{2} at \d{2}:\d{2}:\d{2} UTC)", text))
     require(len(found) == 1, "writing-unavailable")
@@ -119,7 +220,7 @@ def required_evidence(route):
 def new_receipt(route, pins):
     return {"schema": "installed-applicant-route-v1", "route": route, "platform": "linux-x86_64",
             **pins, "outcome": "INCOMPLETE", "reason": "unexpected-failure", "observations": [],
-            "viewports": [], "evidence": {}}
+            "viewports": [], "evidence": {}, "confirmation": None}
 
 
 def valid_receipt(receipt, route, pins, returncode):
@@ -129,6 +230,8 @@ def valid_receipt(receipt, route, pins, returncode):
             or receipt["route"] != route
             or receipt["platform"] != "linux-x86_64"
             or any(not exact_hex(receipt[key], size) or receipt[key] != pins[key] for key, size in PIN_LENGTHS.items())):
+        return None
+    if not valid_confirmation(receipt["confirmation"]):
         return None
     events, evidence, viewports = receipt["observations"], receipt["evidence"], receipt["viewports"]
     if not isinstance(events, list) or not isinstance(evidence, dict) or not isinstance(viewports, list):
@@ -548,7 +651,10 @@ def prove_route(args, pins, receipt):
             cue = app.review_applicant(APPLICANT)
             absent_enrollment(config, workspace)
             observe("review-no-effects")
-            app.confirm_applicant()
+            try:
+                app.confirm_applicant()
+            finally:
+                receipt["confirmation"] = confirmation_record(app, config, workspace)
             observe("enrollment-confirmed")
             app.create_goal(GOAL)
             observe("goal-saved")

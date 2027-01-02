@@ -125,7 +125,7 @@ The markup of one paragraph is exactly the following. The two-column CV uses the
 
 Block version 1 is written this way forever. A later change of look, or of the rule for the side, needs version 2. Files of version 1 are kept in the repository and checked against the writer byte for byte: a CV and a letter which hold Hebrew, a CV which holds Arabic with Latin names inside its lines, a CV whose right-to-left lines begin with Latin names, and a two-column CV which stands on the right.
 
-A Word file records which system wrote it, in one byte of each entry of its central directory, and Windows writes another value there than Linux and macOS do. The writer stays as it is, because a saved file is checked by writing it again. The kept files were made on Linux, and on Windows their tests expect the byte of Windows and no other difference. The kept stores of invented records hold files and digests as Linux writes them, so the tests which read those files back run on Linux and macOS.
+A Word file records which system wrote it, in one byte of each entry of its central directory, and Windows writes another value there than Linux and macOS do. The writer stays as it is. A saved file which is checked by writing it again [is compared by what it holds](../../open-documents-of-earlier-versions/contracts/check-saved-word-files-by-their-parts.md), so that byte does not hide it. The kept files were made on Linux, and on Windows their tests expect the byte of Windows and no other difference. The kept stores of invented records hold files and digests as Linux writes them, so the tests which read those files back run on Linux and macOS.
 
 ### Reading the file back
 
