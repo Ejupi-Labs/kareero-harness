@@ -702,7 +702,8 @@ export function mountFollowedCompanies(
         unsaved.hidden = true;
         host.querySelector<HTMLElement>('#company-detail-heading')!.focus();
       });
-      listen('discard', signal, () => { forgetTyped(); returnToList(company); });
+      // A draft or note on this page still gets its own question.
+      listen('discard', signal, () => { forgetTyped(); if (mayLeave()) returnToList(company); });
     }
     // Keep ownership of a held press when a local reread replaces the buttons.
     const sourceActions = new Set<EventTarget>();

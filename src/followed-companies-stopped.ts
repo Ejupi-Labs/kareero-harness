@@ -95,5 +95,6 @@ export function stoppedFollowedCompanies(options: {
   }
 
   const first = block(options.shelf, false);
-  return { status: first.status, show: () => place(first) };
+  // The visit can end before the page is ready to show the state.
+  return { status: first.status, show: () => { if (current()) place(first); } };
 }
