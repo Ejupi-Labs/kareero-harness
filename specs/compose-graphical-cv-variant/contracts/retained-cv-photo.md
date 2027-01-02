@@ -57,8 +57,8 @@ Measured for the storage work alone, with SQLite 3.54 and this store's table on 
 SQLite writes into a page which no table uses without first keeping a copy of it. A photo change which is refused, or whose process is stopped, can therefore leave pixels of a picture which was never saved in such pages, although no record names it. Deleting rows does not remove them.
 
 - Kareero fills these pages with zeros and removes what it added to do so. It does this after a refused change in the same run, again after each later change until it has succeeded, and after the window opens at each start, which is also the first start after a stopped one.
-- It reads the unused pages first and writes only when one of them holds something other than zeros.
-- The filling is saved apart from any photo change, in portions of at most 8 MB, each a row of zeros which no CV names, with 150 ms between two saves; the rows are then removed, one for each save. A stop leaves rows of zeros, which the next filling removes. A store which has no photo tables yet, because its first change was refused, is filled in one save through a table which the same save removes; that save holds the store as long as its unused pages need.
+- It reads the unused pages first and writes only when one of them holds something other than zeros, or a row of an earlier filling is left. A store of an earlier version can hold other deleted data in those pages, which is then filled in the same way.
+- The filling is saved apart from any photo change, in portions of at most 8 MB, each a row of zeros which no CV names, with 150 ms between two saves; the rows are then removed, one for each save. A stop leaves rows of zeros, which the next filling removes. A store which has no photo tables, for example because its first change was refused, is filled in one save through a table which the same save removes; that save holds the store as long as its unused pages need.
 - A full disk or a busy store only postpones this. No start and no page is refused for it.
 
 Reading the unused pages holds the store once for as long as they take to read. Neither that time nor a filling is measured.
