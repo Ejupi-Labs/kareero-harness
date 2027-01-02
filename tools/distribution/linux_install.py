@@ -332,9 +332,11 @@ def entry_points(q, root, bin_dir, apps, secret_helper):
         raise ValueError("\n".join([
             f"The Kareero installation in {other}, which is in another data folder, owns these links:",
             *("  " + path for path in found),
-            "Remove them, then run the installer again. The installer removes none of them."]))
+            "Remove them, then run the installer again. The installer removes none of them.",
+            f"If that is the installation you use, set XDG_DATA_HOME to {other.parent} in this terminal instead."]))
     if os.path.lexists(menu) and read(menu, 8192) != desired:
-        raise ValueError(f"A different desktop entry exists: {menu}")
+        raise ValueError(f"A different desktop entry exists: {menu}. Move it to another folder, "
+                         "then run the installer again.")
     if q == "verify":
         if not menu.is_file() or any(not (bin_dir / n).is_symlink() for n in links):
             raise ValueError("Installed entry points are incomplete.")
@@ -434,12 +436,15 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         elif renew(app, receiver):
             say(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
                 "is now the one of this release.")
-            return
         # The copy is right. Firefox also refuses the folders which lead to it.
         if record["browser"] == "firefox":
             try:
                 for path in (record_path, *recorded_paths(app, record).values()):
                     ensure_directory(path.parent, create=False)
+                # No receiver reads a data folder which any group can write to.
+                if app.lstat().st_mode & 0o022:
+                    raise ValueError(f"Kareero's own folder {app} can be changed by a group. Open Kareero once, "
+                                     "which makes the folder private again.")
             except (OSError, ValueError) as error:
                 say("Firefox cannot send listings to Kareero: its receiver, the program which passes your listings "
                     "to Kareero, refuses a folder of the pairing. The pairing is kept, and Kareero itself is ready "

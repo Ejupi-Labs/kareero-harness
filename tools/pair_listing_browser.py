@@ -395,13 +395,16 @@ def parsed_record(path):
         raise RegistrationError("Invalid installation identity.")
     registration = record["manifestPath"]
     try:
-        possible = b"\0" not in os.fsencode(registration)
+        encoded = os.fsencode(registration)
+        possible = b"\0" not in encoded and all(len(part) <= 255 for part in encoded.split(b"/"))
     except UnicodeError:
         possible = False
-    if not possible:
+    full = os.path.isabs(registration) and ".." not in Path(registration).parts
+    if not possible or not full:
         shown = "".join(c if c.isprintable() else repr(c)[1:-1] for c in registration)
+        fault = "no file can have" if not possible else "is not a full path"
         raise RegistrationError(
-            f"The record of the pairing, {path}, names a registration at a path which no file can have: {shown}"
+            f"The record of the pairing, {path}, names a registration at a path which {fault}: {shown}"
         )
     files = record["files"]
     if not isinstance(files, dict) or set(files) != set(MODES):
@@ -486,10 +489,12 @@ def payloads(paths, binary, origin):
 
 
 def prepare(record_path, paths, data, browser, origin):
-    if any(os.path.lexists(path) for path in paths.values()):
-        raise RegistrationError(
-            "An unmanaged destination already exists. Nothing was replaced."
-        )
+    for path in paths.values():
+        if os.path.lexists(path):
+            raise RegistrationError(
+                f"An unmanaged destination already exists: {path}. Nothing was replaced. "
+                "Move that file to another folder, then pair again."
+            )
     transaction = str(uuid.uuid4())
     record = {
         "version": 1,

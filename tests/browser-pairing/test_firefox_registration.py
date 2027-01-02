@@ -76,7 +76,10 @@ class FirefoxRegistration(unittest.TestCase):
         foreign = self.home / "foreign.json"
         foreign.write_bytes(b"unmanaged fixture")
         self.manifest.symlink_to(foreign)
-        self.assertNotEqual(self.install().returncode, 0)
+        refused = self.install()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertTrue(f"already exists: {self.manifest}. Nothing was replaced." in refused.stderr,
+                        "the file in the way is not named")
         self.assertTrue(self.manifest.is_symlink())
         self.assertEqual(foreign.read_bytes(), b"unmanaged fixture")
 

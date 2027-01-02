@@ -404,13 +404,24 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                     self.assertEqual(self.install(self.current), "")
                     self.assertEqual(self.manage("status"), "")
                     continue
+                for folder in (folder, self.app, self.copy.parent):
+                    with self.subTest(folder=folder.name):
+                        folder.chmod(0o777)
+                        self.assertTrue(self.refuses(), "the receiver did not refuse")
+                        for words in (self.install(self.current), self.manage("status")):
+                            self.refused_by_firefox(words, f"{folder} is shared")
+                            self.assertIn("chmod go-w", words)
+                        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o777)
+                        folder.chmod(0o700)
+                        self.assertEqual(self.manage("status"), "")
+                # A group of the person's own may write to other folders, never to this one.
+                self.app.chmod(0o770)
                 self.assertTrue(self.refuses(), "the receiver did not refuse")
                 for words in (self.install(self.current), self.manage("status")):
-                    self.refused_by_firefox(words, f"{folder} is shared")
-                    self.assertIn("chmod go-w", words)
-                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o777)
-                folder.chmod(0o700)
-                self.assertEqual(self.manage("status"), "")
+                    self.assertIn("Firefox cannot send listings to Kareero:", words)
+                    self.assertIn(str(self.app), words)
+                    self.assertNotIn(" pair ", words)
+                self.app.chmod(0o700)
                 self.still_confirmed()
 
     def test_a_data_folder_copied_to_another_home_gets_the_files_to_move(self):
@@ -447,6 +458,7 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         self.assertIn(f"The Kareero installation in {former}/kareero-programs, which is in another data folder,",
                       words)
         self.assertIn("The installer removes none of them.", words)
+        self.assertIn(f"set XDG_DATA_HOME to {former} in this terminal instead.", words)
         self.assertCountEqual([line.strip() for line in words.splitlines() if line.startswith("  ")],
                               [str(link) for link in links])
         self.assertTrue([os.readlink(link) for link in links] == targets, "a link changed")
@@ -458,6 +470,10 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         cli.unlink()
         cli.symlink_to("/bin/true")
         self.assertIn(f"A different program owns {cli}.", refused())
+        cli.unlink()
+        menu = self.home / "moved data/applications/com.ejupilabs.kareero.desktop"
+        menu.write_bytes(menu.read_bytes() + b"Hidden=true\n")
+        self.assertIn(f"A different desktop entry exists: {menu}. Move it to another folder,", refused())
 
     def test_status_names_a_missing_copy(self):
         self.start()

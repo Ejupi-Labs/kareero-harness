@@ -224,6 +224,13 @@ class ReceiverRenewal(unittest.TestCase):
             with self.subTest(shown=shown):
                 self.record.write_bytes(self.tool.json_bytes({**value, "manifestPath": character + value["manifestPath"]}))
                 self.refused("listing-host-install.json, names a registration at a path which no file can have: " + shown)
+        registration = value["manifestPath"]
+        for fault, changed in (("no file can have", "/" + "a" * 256 + registration),
+                               ("is not a full path", registration.lstrip("/")),
+                               ("is not a full path", "/.." + registration)):
+            with self.subTest(fault=fault):
+                self.record.write_bytes(self.tool.json_bytes({**value, "manifestPath": changed}))
+                self.refused(f"listing-host-install.json, names a registration at a path which {fault}: ")
 
     def test_the_folder_of_the_old_copy_is_flushed_before_the_record_is_replaced(self):
         self.paired()
