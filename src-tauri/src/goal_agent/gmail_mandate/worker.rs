@@ -3318,10 +3318,14 @@ pub(crate) mod tests {
             let (turn, reads) = turn_reading(root, &sent, at, || unreachable_source()).await;
             assert_eq!(turn["status"], "uncertain", "{turn}");
             assert_eq!(reads, 0);
-            // The list survives the later check, and nothing waits behind it.
+            // The list survives the later check, and the one on it is not served
+            // while its posting stays as the check found it.
             assert_eq!(row(root)["lastCheck"][SET_ASIDE][0]["reason"], reason);
             let later = at + 1000;
-            assert!(next_ready(root, later).unwrap().is_none());
+            assert_ne!(
+                next_ready(root, later).unwrap().unwrap().assessment_id,
+                first
+            );
             // A later check finds it unchanged: it comes back and is sent once.
             checked(root, later, Found::Unchanged);
             assert_eq!(
