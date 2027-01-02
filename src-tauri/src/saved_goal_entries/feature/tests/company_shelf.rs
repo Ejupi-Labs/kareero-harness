@@ -45,16 +45,16 @@ fn company_shelf_requires_exact_main_caller_and_envelope() {
     );
 }
 
+/// What one action of a stopped list answered and what the shelf read after it.
+type ShelfAction = (Result<(), serde_json::Value>, serde_json::Value);
+
 /// Read the shelf through the registered main IPC, then press one action of a
 /// stopped list and read it again. Without an action the shelf is read once.
 pub(crate) fn company_shelf_and_action(
     issuer: &dyn ApplicantAuthority,
     goal: Uuid,
     action: Option<&str>,
-) -> (
-    serde_json::Value,
-    Option<(Result<(), serde_json::Value>, serde_json::Value)>,
-) {
+) -> (serde_json::Value, Option<ShelfAction>) {
     use serde_json::{Value, json};
     use tauri::{
         WebviewUrl, WebviewWindowBuilder,
