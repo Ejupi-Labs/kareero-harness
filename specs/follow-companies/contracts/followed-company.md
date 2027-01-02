@@ -69,6 +69,8 @@ The first follow writes seven entries in the company log and three changes of th
 | 7, `ready` | The database is not empty and the recorded journal is active and records an original size above zero pages: a later save stopped and start-up did not end it | Never set up. **Finish the interrupted save** |
 | Anything else, after any entry | For example a missing, moved or different folder or file, another active journal, a main file which is not empty before entry 6, a journal beside an emptied database of a `ready` list, an active journal of a `ready` list which records an original size of zero pages, or a registry which says `ready` while no company can be read | Cannot be used |
 
+At entry 3 the named folder is absent or an empty private folder. At entries 4 and 5 every file in the recorded folder is empty. A state which Kareero cannot establish now, for example while another process holds the account, while the registry still holds a stopped write or when a file cannot be opened for a moment, is neither offered an action nor called unusable: the page keeps its ordinary unavailable message and the next visit decides again.
+
 Set up again is offered only while the registry row says `never_used` or `provisioning`, or, after entry 1, while the company table is still missing. The row turns `ready` only after the first company was committed and read back, so a `ready` list with nothing readable has lost a company and is never set up.
 
 An active journal at entry 6 is the likeliest stop. The start-up recovery of a company store does not reach it, because the shelf is not ready. Kareero reads only the header of the recorded journal. An original size of zero proves that the first follow did not commit, because a commit clears that header. Nothing in the folder is changed.
@@ -109,6 +111,15 @@ A ready shelf is never offered set up, and is offered Finish only while its own 
 | The previous release reports the profile as unverified after `set_up_again` and changes nothing; the new one then opens everything. The page warned before the press. | The previous release on the same account, and a renderer test. |
 
 ## Renderer contract
+
+Typed words are never lost without a question:
+
+- A follow which answers **Already followed for this goal.** keeps the first reason. When the typed reason differs from the saved one, the saved company shows it beside **Why you follow**, as selectable text named **The reason you just typed (not saved)**, also while the details are being read and when they cannot be read. Leaving the company asks first, with **Stay here** and **Discard reason**. The same holds for **View saved company**.
+- The question about leaving the follow form offers **Keep writing** while the fields can be edited. While they are held for an attempt, the same button reads **Stay here** and focus lands on the action of that attempt, not in a read-only field.
+- When the visit closes while a reason is typed and not saved, everything read from saved companies is removed and the reason stays in a read-only field which has the focus with the whole text selected. The page says: "Kareero can no longer show this company. Your reason for following was not saved. Copy it now if you want to keep it. Then open this goal again." While a follow is unconfirmed it says instead: "Kareero can no longer show this company and could not confirm whether it was followed. Copy your reason now if you want to keep it. Then open this goal again. If the company was followed, Followed companies lists it." Leaving asks first. An introduction is kept as [its contract](../../prepare-an-open-application/contracts/local-draft.md) states.
+- A typed private note is [disposed of](../../exclude-employer/contracts/keep-a-private-experience.md) when the session is lost, and the page says so: "Your unsaved private note was removed." When its save or removal was not confirmed it says: "Kareero could not confirm the change to your private note and removed what you typed from this page."
+
+The renderer tests of the followed companies page verify each of these with the exact words, and that nothing typed is gone before the person answers.
 
 - Shelf, form, review and detail label the active goal. The empty shelf has a keyboard **Follow a company** action that opens the labeled form. Show company name and official domain or distinguishing shared-domain qualifier in the Follow confirmation and focused detail heading, as well as an equivalent discriminator in the saved row. Use a programmatic action name such as **View Alder Works, alder-rail.example** and a further qualifier when a domain is shared.
 - Use **Why you follow**, **Official source**, **View saved application instructions**, **Application channel unknown** and **Earlier observations** where applicable. Keep original evidence readable while Check runs or fails. Keep **Open source website** separate from evidence reads and **Check official source**.
