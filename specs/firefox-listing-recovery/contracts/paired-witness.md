@@ -113,8 +113,76 @@ approved test-only scope, artifact and method record.
 
 The directories which lead to an installed file may be writable by a group only under [A folder only I can change](../../career-campaign-documents/contracts/save-a-word-copy-for-the-employer-website.md#a-folder-only-i-can-change). The registration tool, the Mozilla launch checks and the current-user installer apply that rule. A shared directory is refused; the tool names it. For a directory which my account owns it gives the command which stops sharing it. For any other it says that an administrator has to change it or that a place which is not below it works. Kareero's own data directory must still be writable by its owner alone, which Kareero restores when it starts.
 
-This applies to every browser the [managed registration](../../../tools/pair_listing_browser.py) pairs on Linux. The installation record keeps, for the host executable, the pairing file and the manifest, the device, inode and SHA-256 written at installation. A restart can change the device number of an unchanged file, so both the registration tool and the [Mozilla launch checks](../../../src-tauri/crates/listing-inbox/src/mozilla_registration.rs) ignore the recorded device and inode. A file is the installed one when its exact path, owner, mode and SHA-256 match, under the existing ancestor, link and size checks. The record format is unchanged.
+This applies to every browser the [managed registration](../../../tools/pair_listing_browser.py) pairs on Linux. The installation record keeps, for the host executable, the pairing file and the manifest, the device, inode and SHA-256 written when Kareero put the file there: at pairing, or for the receiver at its last renewal. A restart can change the device number of an unchanged file, so both the registration tool and the [Mozilla launch checks](../../../src-tauri/crates/listing-inbox/src/mozilla_registration.rs) ignore the recorded device and inode. A file is the installed one when its exact path, owner, mode and SHA-256 match, under the existing ancestor, link and size checks. The record format is unchanged.
 
 So a file replaced by identical bytes with the same owner and mode at the same path counts as the installed file, and unpairing removes it. A link, another path, owner, mode or content stays refused and is left untouched.
 
 Acceptance: after only the recorded device numbers change, delivery, unpairing and pairing again work. Changed content, mode or a linked file stays refused. Verify with the listing host's registration tests and `tests/browser-pairing`, which also cover a private folder below a shared one, Kareero's own data directory while a private group can write to it, and the refusal of a directory owned by the system.
+
+## On Linux, the receiver follows the active release
+
+The receiver is the program `kareero-listing-host`, which passes a listing from the browser to Kareero. Pairing puts a copy of it in Kareero's data folder and records the SHA-256 of that copy in the installation record. This section applies to the Linux pairing of [every supported browser](../../../tools/pair_listing_browser.py). Windows and macOS have no such pairing.
+
+### The rule
+
+After `install` and after `rollback`, the [current-user installer](../../../tools/distribution/linux_install.py) gives a paired browser the receiver of the active release. A rollback renews too: the paired receiver is always the one of the active release. The installer which runs does the work, with the receiver of the release which is now active, so a rollback to a release made before this rule renews as well. Once the manager of such an earlier release is the active one, its own `rollback` renews nothing.
+
+Only two files change: the copy of the receiver and the installation record, which gets a new identifier and the identity of the new copy. The browser's registration, the pairing file, the admitted extension and the saved listings stay as they are. Nothing is written or created when no browser is paired, or when the copy is there and its recorded SHA-256 is that of the release.
+
+The installation counts whatever happens to the pairing. The exit code and the JSON on standard output are those of the installation. Words about the pairing go to standard error.
+
+### Refused before any file changes
+
+- Kareero holds its data folder for longer than two seconds.
+- The installation record cannot be read or is damaged. Its identifier, browser, extension and registration path must be text, and the path must end as the registration of that browser does. The registration tool refuses such a record in `pair` and `unpair` too.
+- The folder of the copy or of the registration is linked or shared.
+- The release's receiver is not a trusted program for this computer.
+- The registration or the pairing file is missing, or one of the three recorded files was changed. Only the copy may be missing.
+- The pairing file or the registration is not what pairing would write now for this release and this data folder. A data folder which was copied elsewhere is one such case: the browser still starts the copy at the old path.
+
+The registration path comes from the installation record, so an update needs no setting which the pairing was made with.
+
+### Order of the renewal
+
+The record never names a file which has other bytes. Hidden files which an interrupted pairing left under the old identifier are removed first. Then:
+
+1. Write the new receiver and the new record beside their places. If this fails, remove both. The old pairing is whole.
+2. Remove the old copy and flush its folder. This flush comes before step 3, so that a power cut cannot keep the old copy beside the new record.
+3. Replace the record in one rename and flush.
+4. Link the new receiver into place, remove its second name and flush.
+
+| Stopped | What is left | Ways out |
+| --- | --- | --- |
+| Before step 2 | The old receiver, which works | `install` again, or `unpair` and `pair` |
+| From step 2 until step 4 has linked the copy | No receiver: the browser gets no answer and nothing reaches Kareero | `install` again, or `unpair` and `pair`. After step 3, `pair` alone also works |
+| After step 4 has linked the copy | The new receiver, which works | Nothing to do |
+
+The `unpair` of every release, also of releases made before this rule, removes what a stop leaves, except hidden files which were still being prepared.
+
+### What the person reads
+
+After a renewal, with the browser's name: "Kareero kept the Chrome pairing. Its receiver, the program which passes your listings to Kareero, is now the one of this release."
+
+When the renewal cannot be done:
+
+> Chrome does not use this release of Kareero yet. Until you pair it again, sending a listing can fail or show faults of another release. Kareero itself is ready to use.
+> Reason: *why*
+> If a file was changed, move it to another folder first. Then pair Chrome again:
+> *the `unpair` command and the `pair` command, with the recorded extension*
+
+The commands use full paths. They carry `XDG_DATA_HOME` if it is set. For Chrome, Chromium and Edge they carry `CHROME_CONFIG_HOME` with the recorded configuration folder, unless that folder is `~/.config` and neither `CHROME_CONFIG_HOME` nor `XDG_CONFIG_HOME` is set.
+
+When the commands cannot reach the recorded registration, or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration which exist. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
+
+`status` writes nothing. While the recorded SHA-256 of the receiver is not that of the active release, it shows the same words with the reason "The pairing has the receiver of another release." It compares only the record with the release: a file of the pairing which was damaged later is found by the next `install`.
+
+A folder which is refused because it is shared is named with the `chmod` command which stops sharing it, without advice to run the last command again: after a rollback that would select the other release.
+
+### Acceptance
+
+- Update and rollback give a paired Chrome and a paired Firefox the receiver of the active release, and the listing sent before is still confirmed.
+- Each refusal above leaves every file as it was, the installation ends with exit code 0 and the usual JSON, and the printed commands, or moving the listed files away and pairing, lead to a working pair.
+- A stop before each file operation of the renewal, also two stops in a row, is healed by `unpair` and by a further renewal.
+- `status` warns after a renewal which could not be done, writes nothing, and is silent when the pairing is right or no browser is paired.
+
+Verify with `tests/browser-pairing`, which uses temporary home folders and no real browser. On a pull request, `tests/desktop-distribution/linux_installed.py` compares the paired copy with the receiver of the installed release, with two real packages.

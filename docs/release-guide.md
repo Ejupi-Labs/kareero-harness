@@ -10,7 +10,7 @@ Build and run Kareero from source using the Node.js, Rust and Tauri prerequisite
 | Windows ARM64 | Install Microsoft Edge WebView2 Runtime, extract the complete ZIP and run the unsigned **Kareero Setup.exe** for your user. Open the installed **Kareero.exe**. [Windows installation and recovery](../tools/windows-installation.txt) |
 | macOS Apple Silicon | Use the app bundle when provided for that release, or build it with the macOS and Tauri prerequisites. Check the release notes for the signing and distribution terms of that bundle. [Platform and packaging](../README.md#platform-and-packaging) |
 
-Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
+Close the app before upgrading or rolling back. The program and its user data have separate lifecycles. The previous program still needs a compatible data schema to open the retained data. On Linux, a paired browser follows the program: an update or a rollback also changes the small program which the browser starts. [Linux installation and recovery](../tools/distribution/linux-install.txt) · [Windows installation and recovery](../tools/windows-installation.txt)
 
 ## Copying, restoring or moving your data
 
@@ -23,6 +23,7 @@ On Linux, these do not carry over:
 - applications recorded as sent elsewhere, private company notes and employer exclusions
 - assessments of openings that Kareero had verified
 - saved criteria for a Panta search. In the goal's Panta search, choose **Saved criteria** to read them, then remove them or save new ones.
+- the pairing of a browser, if the data folder now has another path. Unpair the browser and pair it again.
 
 On every system, these do not carry over:
 
