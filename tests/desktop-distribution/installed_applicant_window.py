@@ -13,7 +13,9 @@ from typing import NamedTuple
 import pyatspi
 from gi.repository import GLib
 
-from installed_applicant_check import CheckFailure, VISIBLE_TEXT_ROLES, confirmation_time, require, sha, visible_text
+from installed_applicant_check import (
+    CheckFailure, VISIBLE_TEXT_ROLES, confirmation_sentence, confirmation_time, require, sha, visible_text,
+)
 
 
 BUTTONS = ("push button", "button")
@@ -643,6 +645,8 @@ class Window:
         self.descendants = set()
         self.retirement = None
         self.closed = False
+        self.confirm_pressed = None
+        self.sentences_seen = {}
         self._reviewed_direction = None
 
     def identity(self):
@@ -702,8 +706,15 @@ class Window:
             time.sleep(0.12)
         raise CheckFailure(reason)
 
-    def texts(self, *values, reason="control-unavailable"):
-        return self.wait(lambda tree: all(value in visible_text(tree, self.client()) for value in values), reason)
+    def texts(self, *values, reason="control-unavailable", note=None):
+        def shown(tree):
+            client = self.client()
+            if note is not None:
+                note(tree, client)
+            screen = visible_text(tree, client)
+            return all(value in screen for value in values)
+
+        return self.wait(shown, reason)
 
     def focused_review(self, name, *values):
         self.focus(name)
@@ -795,8 +806,17 @@ class Window:
 
     def confirm_applicant(self):
         self.focus("Confirm this applicant")
+        self.confirm_pressed = time.time()
         self.key("Return")
-        self.texts("Applicant confirmed for this workspace.", "You can now set writing preferences in Settings.", reason="enrollment-unavailable")
+        self.texts("Applicant confirmed for this workspace.", "You can now set writing preferences in Settings.",
+                   reason="enrollment-unavailable", note=self.note_confirmation)
+
+    def note_confirmation(self, tree, client):
+        """Keep when the wait first saw each sentence after the press."""
+        self.sentences_seen.setdefault(confirmation_sentence(tree, client)[0], time.time())
+
+    def confirmation_shown(self):
+        return confirmation_sentence(accessibility(self.process.pid), self.client())
 
     def open_preferences(self, applicant, state):
         self.click("Settings")

@@ -8,12 +8,13 @@ Each folder is the private data folder, or a part of it, written by an earlier p
 | `entered-packet` | `2a3a8248c0b0` | `vacancy_service::tests::packet_tests::retain_synthetic_word_documents` |
 | `imported-history` | `2a3a8248c0b0` | `career_history_drafts::tests::kind_revision_previews_then_saves_a_new_source_bound_draft` |
 | `edited-letter-and-cv` | `05bb5206b659` | `keep_a_profile_with_an_edited_cv_and_letter`, added by the patch |
+| `ordered-cv` | `f10f1888f6de` | `keep_a_profile_with_a_saved_cv_order`, added by the patch |
 
 The search records (`campaigns.sqlite3`) are left out. Reading a saved document does not use them.
 
 ## Layouts with and without a saved file
 
-The store of reviewed materials (`campaign-reviewed-materials.sqlite3`) has had layouts 1 to 7, and today's is 7. `reviewed-letter-and-cv` holds layout 1 and `edited-letter-and-cv` layout 5. Layouts 2, 3, 4 and 6 have no saved file. For every earlier layout, the test `every_earlier_layout_keeps_every_row_when_upgraded` in `src/campaign_materials/storage_schema.rs` makes an empty store from today's table definitions, puts one invented row in every table, upgrades it and compares every row. It does not show that today's code reads what an earlier version wrote in those layouts.
+The store of reviewed materials (`campaign-reviewed-materials.sqlite3`) has had layouts 1 to 7, and today's is 7. `reviewed-letter-and-cv` holds layout 1, `ordered-cv` layout 2 (two orders of one CV, one saved change and one waiting) and `edited-letter-and-cv` layout 5. Layouts 3, 4 and 6 have no saved file. For every earlier layout, the test `every_earlier_layout_keeps_every_row_when_upgraded` in `src/campaign_materials/storage_schema.rs` makes an empty store from today's table definitions, puts one invented row in every table, upgrades it and compares every row. It does not show that today's code reads what an earlier version wrote in those layouts.
 
 ## How they were made
 
@@ -33,6 +34,10 @@ KAREERO_HISTORY_KIND_WRITE_ROOT=$OUT cargo test --manifest-path src-tauri/Cargo.
 # 05bb5206b659
 KAREERO_KEEP_PROFILE=$OUT cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib \
   keep_a_profile_with_an_edited_cv_and_letter
+
+# f10f1888f6de
+KAREERO_KEEP_PROFILE=$OUT cargo test --manifest-path src-tauri/Cargo.toml -p kareero --lib \
+  keep_a_profile_with_a_saved_cv_order
 ```
 
 The files were written on Linux. The Word files inside them keep the byte which names that system, so a test which writes such a file again compares its parts, not its bytes, elsewhere.
