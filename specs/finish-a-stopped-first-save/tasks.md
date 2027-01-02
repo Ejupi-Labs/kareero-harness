@@ -21,8 +21,8 @@ Each task names the specification it is built from. A task is ticked when its ac
 - [x] T012 Recover the protected stores at start without removing a recorded journal, one result for each store. ([reports](../record-prior-application/contracts/prior-application-history.md#recovery-at-the-next-start), [exclusions](../exclude-employer/contracts/protect-the-original-exclusion-store.md#recovery-at-the-next-start), [followed companies](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow))
 - [x] T013 Set up private notes again, with the shared page module. ([notes](../exclude-employer/contracts/keep-a-private-experience.md#set-up-private-notes-again), [words](contracts/words-after-a-stopped-first-save.md))
 - [x] T014 Set up application reports again. ([reports](../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again))
-- [ ] T015 Finish a saved first follow, and complete a stop at the first log entry. ([followed companies](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow))
-- [ ] T016 Set up followed companies again after a stop before anything was saved. ([format](../follow-companies/contracts/company-shelf-reader.md#set-up-again-entry-version-2))
+- [x] T015 Finish a saved first follow, and complete a stop at the first log entry. ([followed companies](../follow-companies/contracts/followed-company.md#finish-or-set-up-again-after-a-stopped-first-follow))
+- [x] T016 Set up followed companies again after a stop before anything was saved. ([format](../follow-companies/contracts/company-shelf-reader.md#set-up-again-entry-version-2))
 
 ## File watches and photos
 

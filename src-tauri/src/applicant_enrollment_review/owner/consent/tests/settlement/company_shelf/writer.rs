@@ -2019,12 +2019,26 @@ fn finish_undoes_a_stopped_later_save_and_a_damaged_ready_list_offers_nothing() 
         .unwrap()
         .set_len(0)
         .unwrap();
+    // A start leaves both files of these two alone.
+    let start = || {
+        let before = pair_bytes(&database);
+        crate::applicant_enrollment_bootstrap::linux::anchor::restore_stopped_saves(
+            &list.config,
+            &list.location,
+        );
+        assert!(
+            pair_bytes(&database) == before,
+            "a recorded journal changed"
+        );
+    };
+    start();
     list.offers_nothing();
     // An active journal which records no pages would cut the list to nothing.
     write_pair_back(&database, &interrupted);
     let mut journal = interrupted.1.clone().unwrap();
     journal[16..20].fill(0);
     fs::write(journal_of(&database), journal).unwrap();
+    start();
     list.offers_nothing();
     // The registry says ready beside two empty files.
     fs::write(&database, []).unwrap();
