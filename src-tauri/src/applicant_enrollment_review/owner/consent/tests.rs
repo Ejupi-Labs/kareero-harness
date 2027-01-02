@@ -191,7 +191,7 @@ fn withdrawal_before_binding_admission_preserves_only_the_original_provisional_e
     assert_eq!(before, [0, 0, 0, 1]);
     assert!(matches!(
         reviews.check_named(&config, &location, review_id),
-        NamedEnrollmentResult::Pending { .. }
+        NamedEnrollmentResult::Unfinished { .. }
     ));
     assert_eq!(original_settlement_counts(&config, &location), before);
 }
@@ -663,7 +663,7 @@ fn named_first_use_withdrawal_between_leaves_holds_the_original_preparation() {
     let control = original_bytes(&config);
     assert!(matches!(
         reviews.check_named(&config, &location, review_id),
-        NamedEnrollmentResult::Pending { review_id: same } if same == review_id
+        NamedEnrollmentResult::Unfinished { review_id: same } if same == review_id
     ));
     assert_eq!(original_bytes(&config), control);
 }
@@ -1989,5 +1989,6 @@ fn losing_the_real_registry_watch_after_journal_creation_withholds_the_pair_reco
 }
 
 mod fault_cases;
+mod refused_confirmation;
 mod settlement;
 pub(crate) use settlement::local_letter_test_owner;
