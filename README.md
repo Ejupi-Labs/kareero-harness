@@ -67,7 +67,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
 cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
 ```
 
-The [Checks workflow](.github/workflows/check.yml) can be started by hand for any branch, and its `part` choice runs `everything` (the default) or only `linux`, `windows`, `accounts`, `interface` or `others`, where a newer start of the same branch and part cancels the older one. Pull requests and pushes take no choice and select every job, subject to the conditions a job or step already had for that event.
+The [Checks workflow](.github/workflows/check.yml) can be started by hand for any branch, and its `part` choice runs `everything` (the default) or only `linux`, `windows`, `accounts`, `interface` or `others`, where a newer start of the same branch and part cancels the older one. Pull requests and pushes take no choice and select every job, subject to the conditions a job or step already had for that event and to [the rules for checks which cannot see a change](specs/run-checks-which-see-the-change/spec.md).
 
 ## License
 
