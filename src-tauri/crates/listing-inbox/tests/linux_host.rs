@@ -102,6 +102,44 @@ fn normal_executable_and_desktop_store_share_only_the_owned_pair_and_reviewed_li
 }
 
 #[test]
+fn installed_helper_records_a_check_without_an_inbox_and_then_refuses_that_send() {
+    let home = tempdir().unwrap();
+    let dir = home.path().join("com.ejupilabs.kareero");
+    fs::create_dir(&dir).unwrap();
+    let pair = dir.join(PAIRING_FILENAME);
+    fs::write(&pair, ORIGIN).unwrap();
+    fs::set_permissions(&pair, fs::Permissions::from_mode(0o600)).unwrap();
+    let operation = Uuid::new_v4().to_string();
+    let digest = "77c8c396f7c2bdffacaaa768f783eb828466be43522b6c434c34debd6f0be55e";
+    let payload = json!({"schemaVersion":1,"source":{"kind":"odoo-recruitment","origin":"http://127.0.0.1:18669","listingId":"1",
+        "originalUrl":"http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"},
+        "title":"Kareero Fixture — Synthetic Research Associate","employer":null,
+        "excerpt":"Synthetic vacancy for the local Kareero recruitment fixture.","observedAt":"2026-11-30T12:00:00Z"});
+    let send = json!({"version":1,"kind":"SUBMIT","operationId":operation,"exchangeId":Uuid::new_v4().to_string(),
+        "payloadSha256":digest,"payload":payload});
+    let check = json!({"version":1,"kind":"STATUS","operationId":operation,"exchangeId":Uuid::new_v4().to_string(),
+        "payloadSha256":digest});
+    let file = dir.join("browser-listings.sqlite3");
+    assert!(!file.exists());
+
+    let checked = decode(launch(home.path(), ORIGIN, &check));
+    assert_eq!(checked["outcome"], "VERIFIED_EMPTY_NOT_COMMITTED");
+    assert_eq!(checked["currentSlot"]["state"], "EMPTY");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+
+    let late = decode(launch(home.path(), ORIGIN, &send));
+    assert_eq!(late["outcome"], "UNAVAILABLE");
+    assert!(Inbox::new(&dir).pending().unwrap().is_none());
+    // The helper could have saved it: the retry which the check allows does.
+    let mut retry = send;
+    retry["exchangeId"] = checked["retryExchangeId"].clone();
+    assert_eq!(
+        decode(launch(home.path(), ORIGIN, &retry))["outcome"],
+        "COMMITTED"
+    );
+}
+
+#[test]
 fn framed_firefox_call_requires_both_mozilla_arguments_and_the_exact_registered_host() {
     use sha2::{Digest, Sha256};
     use std::ffi::OsStr;
