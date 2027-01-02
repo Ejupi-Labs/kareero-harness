@@ -85,6 +85,23 @@ describe('native applicant enrollment', () => {
     }
   });
 
+  it('reads a refusal which stored nothing and an unfinished setup for the exact request only', async () => {
+    const { reviewId } = presentation;
+    const call = vi.fn();
+    const enrollment = createApplicantEnrollment(call, 'profile_and_writing');
+    for (const cause of ['watch_limit', 'busy', 'unverified']) {
+      call.mockResolvedValueOnce({ status: 'not_set_up', reviewId, cause });
+      expect(await enrollment.confirm(reviewId)).toEqual({ status: 'not_set_up', reviewId, cause });
+    }
+    call.mockResolvedValueOnce({ status: 'unfinished', reviewId });
+    expect(await enrollment.check(reviewId)).toEqual({ status: 'unfinished', reviewId });
+    for (const invalid of [{ status: 'not_set_up', reviewId }, { status: 'not_set_up', reviewId, cause: 'other' },
+      { status: 'not_set_up', reviewId: predecessor, cause: 'busy' }, { status: 'unfinished', reviewId: predecessor }]) {
+      call.mockResolvedValueOnce(invalid);
+      expect(await enrollment.check(reviewId)).toEqual({ status: 'held' });
+    }
+  });
+
   it('uses the exact presentation and reserves passive Check for its original result', async () => {
     const reviewId = presentation.reviewId;
     const receipt = {

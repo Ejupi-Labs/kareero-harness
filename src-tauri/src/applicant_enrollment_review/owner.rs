@@ -302,6 +302,7 @@ impl CurrentReview {
         }
         #[cfg(target_os = "linux")]
         {
+            self.release_unwritten_attempt();
             if self.attempt.is_some() {
                 return ReviewStatus::Unavailable;
             }

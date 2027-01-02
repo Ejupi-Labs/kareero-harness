@@ -520,6 +520,14 @@ ENROLLMENT_ACCOUNT = {
         "physically_replacing_and_restoring_registry_main_withholds_warm_original",
         "restoring_a_substituted_pair_at_the_binding_header_cut_cannot_settle",
     ),
+    "applicant_enrollment_review::owner::consent::tests::refused_confirmation::": (
+        "a_held_lock_stores_nothing_and_the_review_can_be_confirmed_or_replaced",
+        "a_refused_file_watch_stores_nothing_and_the_same_review_can_be_confirmed",
+        "a_repeated_confirmation_refuses_another_workspace",
+        "check_confirms_an_unanswered_enrollment_without_preparing_writing_storage",
+        "check_finds_nothing_stored_after_only_the_application_folder_was_made",
+        "check_says_unfinished_after_a_refusal_which_followed_the_first_write",
+    ),
     SETTLEMENT: (
         "a_completed_predecessor_lends_the_first_selection_on_a_new_process_without_check",
         "a_warm_only_enrollment_cannot_lend_first_selected_public_custody",

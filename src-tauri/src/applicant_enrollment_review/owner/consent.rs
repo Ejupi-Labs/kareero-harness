@@ -23,7 +23,11 @@ use crate::applicant_enrollment_bootstrap::linux::{
 use crate::applicant_enrollment_bootstrap::linux::{
     ProvisionalEffect, ProvisionalEffectCustody, anchor::PublishedControl,
 };
-use crate::applicant_enrollment_commands::EnrollmentReceipt;
+use crate::applicant_enrollment_bootstrap::linux::{
+    anchor::{enrollment_directory_recorded, forget_watch_shortage, short_of_watches},
+    take_lock_contention,
+};
+use crate::applicant_enrollment_commands::{EnrollmentReceipt, SetupRefusal};
 use crate::recorded_object::RecordedObject;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -143,6 +147,14 @@ pub(super) struct SeparateApplicantIntent {
     consent: Mutex<Consent>,
     writing_root: Mutex<Option<OriginalWritingRoot>>,
     first_use_spent: AtomicBool,
+    /// A confirmation of this review may have stored something.
+    may_have_written: AtomicBool,
+    /// The admitted confirmation has returned and can no longer commit.
+    returned: AtomicBool,
+    /// Why that confirmation was refused, as far as it is known.
+    refused_by: Mutex<Option<SetupRefusal>>,
+    /// Nothing is stored, so the review can be confirmed or replaced again.
+    stored_nothing: Mutex<Option<SetupRefusal>>,
 }
 
 struct OriginalWritingRoot {
@@ -228,6 +240,87 @@ impl SeparateApplicantIntent {
             }),
             writing_root: Mutex::new(None),
             first_use_spent: AtomicBool::new(false),
+            may_have_written: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
+            refused_by: Mutex::new(None),
+            stored_nothing: Mutex::new(None),
+        })
+    }
+}
+
+impl SeparateApplicantIntent {
+    fn stored_nothing(&self) -> Option<SetupRefusal> {
+        self.stored_nothing.lock().ok().and_then(|cause| *cause)
+    }
+
+    /// Whether a writer of this review certified what it had stored.
+    fn settled(&self) -> bool {
+        self.writing_root
+            .lock()
+            .is_ok_and(|root| root.as_ref().is_some_and(|root| root.settled.is_some()))
+    }
+
+    /// The returned confirmation has no completed writer.
+    fn returned_unsettled(&self) -> bool {
+        self.returned.load(Ordering::Acquire) && !self.settled()
+    }
+
+    /// Answer `not_set_up` for a returned confirmation without a completed
+    /// writer when the control directory is positively absent.
+    fn find_nothing_stored(&self, config: &Path) -> Option<SetupRefusal> {
+        if !matches!(enrollment_directory_recorded(config), Ok(false)) {
+            return None;
+        }
+        let cause = self
+            .refused_by
+            .lock()
+            .ok()
+            .and_then(|cause| *cause)
+            .unwrap_or(SetupRefusal::Unverified);
+        *self.stored_nothing.lock().ok()? = Some(cause);
+        Some(cause)
+    }
+}
+
+impl CurrentReview {
+    /// An attempt which stored nothing no longer holds the page.
+    pub(super) fn release_unwritten_attempt(&mut self) {
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.intent.stored_nothing().is_some())
+        {
+            self.attempt = None;
+        }
+    }
+}
+
+impl Proposal {
+    /// The same reviewed person with internal references which were never
+    /// used, after a confirmation which stored nothing. Every check of the
+    /// first review is made again, on the same folder.
+    fn unused_again(&self, location: &Path, generation: Uuid) -> Option<Proposal> {
+        let (config, _) = self.control.as_ref()?;
+        let presentation = self.presentation.clone()?;
+        let workspace = ReviewWorkspace::open(location).ok()?;
+        if !workspace
+            .original_identity()
+            .is_same_object(self.workspace.original_identity())
+        {
+            return None;
+        }
+        let anchor = FirstUseAnchor::open(config, &workspace).ok()?;
+        let operation = Uuid::new_v4();
+        let intent =
+            SeparateApplicantIntent::new(operation, generation, &workspace, Some(&presentation))?;
+        workspace.original_route_is_current().then(|| Proposal {
+            request: self.request,
+            operation,
+            presentation: Some(presentation),
+            writing_requested: self.writing_requested,
+            control: Some((config.clone(), anchor)),
+            workspace,
+            intent,
         })
     }
 }
@@ -501,6 +594,13 @@ impl HeldApplicantReview for NamedRegistryPreparation<'_, '_> {
     fn hold_control_publication(&self) -> Option<Box<dyn ProvisionalEffectCustody + '_>> {
         self.hold_named_storage_effect()
     }
+    fn note_first_write(&self) {
+        self.confirmation
+            .proposal
+            .intent
+            .may_have_written
+            .store(true, Ordering::Release);
+    }
     fn hold_published_effect(
         &self,
         original: &PublishedControl,
@@ -677,13 +777,16 @@ impl ApplicantReviewAuthority for ApplicantSetupReviews {
 
 impl ApplicantSetupReviews {
     pub(crate) fn first_use_status(&self, config: &Path, location: &Path) -> NamedEnrollmentResult {
-        let Ok(current) = self.0.lock() else {
+        let Ok(mut current) = self.0.lock() else {
             return NamedEnrollmentResult::Held;
         };
+        current.release_unwritten_attempt();
         if let Some(attempt) = &current.attempt {
             return match &attempt.presentation {
                 Some(presentation)
-                    if attempt.workspace.is_current(location)
+                    // Check can still look at what an unsettled one stored.
+                    if (attempt.workspace.is_current(location)
+                        || attempt.intent.returned_unsettled())
                         && attempt
                             .control
                             .as_ref()
@@ -844,6 +947,31 @@ impl ApplicantSetupReviews {
             let Ok(mut current) = self.0.lock() else {
                 return (NamedEnrollmentResult::Held, None);
             };
+            // A deliberate confirmation of a review which stored nothing.
+            if let Some(spent) = current.proposal.as_ref().cloned()
+                && let Some(cause) = spent.intent.stored_nothing()
+                && spent.writing_requested == writing_requested
+                && spent
+                    .presentation
+                    .as_ref()
+                    .is_some_and(|p| p.review_id == review_id)
+                && spent
+                    .control
+                    .as_ref()
+                    .is_some_and(|(reviewed, _)| reviewed == config)
+            {
+                forget_watch_shortage();
+                let Some(unused) = spent.unused_again(location, current.generation) else {
+                    let cause = if short_of_watches() {
+                        SetupRefusal::WatchLimit
+                    } else {
+                        cause
+                    };
+                    return (NamedEnrollmentResult::NotSetUp { review_id, cause }, None);
+                };
+                current.attempt = None;
+                current.proposal = Some(Arc::new(unused));
+            }
             if let Some(attempt) = &current.attempt {
                 if attempt.writing_requested != writing_requested {
                     return (NamedEnrollmentResult::Held, None);
@@ -895,6 +1023,8 @@ impl ApplicantSetupReviews {
         // certify durability. Visible rows alone cannot settle uncertainty.
         let mut completed_fresh = false;
         let mut fresh_receipt = None;
+        forget_watch_shortage();
+        let _ = take_lock_contention();
         if let Ok(settled) =
             confirmation.enroll_original_registry_observed(config, location, |cut| {
                 if cut == Cut::SettlementComplete {
@@ -910,7 +1040,32 @@ impl ApplicantSetupReviews {
             }
             root.settled = Some(settled);
         }
-        let result = self.check_named(config, location, review_id);
+        let intent = &proposal.intent;
+        if !intent.settled() {
+            let cause = if short_of_watches() {
+                SetupRefusal::WatchLimit
+            } else if take_lock_contention() {
+                SetupRefusal::Busy
+            } else {
+                SetupRefusal::Unverified
+            };
+            if let Ok(mut refused_by) = intent.refused_by.lock() {
+                *refused_by = Some(cause);
+            }
+        }
+        intent.returned.store(true, Ordering::Release);
+        let result = if intent.settled() {
+            self.check_named(config, location, review_id)
+        } else {
+            // Before the first write the refusal is certain to have stored
+            // nothing. After it, only Check says what is there.
+            (!intent.may_have_written.load(Ordering::Acquire))
+                .then(|| intent.find_nothing_stored(config))
+                .flatten()
+                .map_or(NamedEnrollmentResult::Pending { review_id }, |cause| {
+                    NamedEnrollmentResult::NotSetUp { review_id, cause }
+                })
+        };
         let still_present = self.0.lock().is_ok_and(|current| {
             current
                 .proposal
@@ -975,10 +1130,27 @@ impl ApplicantSetupReviews {
                     .control
                     .as_ref()
                     .is_some_and(|(reviewed, _)| reviewed == config)
-                && proposal.workspace.is_current(location)
         }) else {
             return NamedEnrollmentResult::Held;
         };
+        if let Some(cause) = original.intent.stored_nothing() {
+            return NamedEnrollmentResult::NotSetUp { review_id, cause };
+        }
+        if original.intent.returned_unsettled() {
+            // No writer certified anything, so only what is stored can tell.
+            if let Some(cause) = original.intent.find_nothing_stored(config) {
+                return NamedEnrollmentResult::NotSetUp { review_id, cause };
+            }
+            let stored = matches!(enrollment_directory_recorded(config), Ok(true));
+            return if stored && original.intent.may_have_written.load(Ordering::Acquire) {
+                NamedEnrollmentResult::Unfinished { review_id }
+            } else {
+                NamedEnrollmentResult::Pending { review_id }
+            };
+        }
+        if !original.workspace.is_current(location) {
+            return NamedEnrollmentResult::Held;
+        }
         let Some(presentation) = original.presentation.as_ref() else {
             return NamedEnrollmentResult::Held;
         };
