@@ -49,7 +49,7 @@ Every path to a saved listing ends in one immediate transaction on the inbox, wh
 | The Check holds the file | The SUBMIT waits, then runs after the Check and is refused, or answers "busy" and saves nothing |
 | The Check fails at its own commit | It answers `UNAVAILABLE`. Nothing is claimed without a durable record |
 
-- **A copy of the SUBMIT** changes nothing: after a commit it gets the same receipt, and after a Check it is refused.
+- **A copy of the SUBMIT** changes nothing: after a commit it gets the same receipt while the listing still waits or within the send's 24 hours, and `UNAVAILABLE` otherwise, and after a Check it is refused. It is never saved twice.
 - **A late Retry** is the same case. A Check replaces the grant or, with a listing waiting, removes it. The earlier Retry carries a number which is no longer current.
 - **A late Check** can only replace a grant. The next Retry is then refused, and one more Check settles it.
 - **No inbox yet.** A SUBMIT and a Check may both create it. The file is published by a rename which does not replace, or filled under SQLite's lock. The one which loses finds it and opens it. The SUBMIT still has to pass the deciding transaction, also when it was suspended before its new file had its name.
@@ -61,9 +61,9 @@ Every path to a saved listing ends in one immediate transaction on the inbox, wh
 
 ## Earlier and later versions
 
-The protocol version stays 1, and the helper sends only answers which every released extension reads. An extension with this helper is never answered untruly and never saves a second copy. A helper from before this rule answers `UNAVAILABLE` for an attempt which it does not know, or which it knows as not saved and older than 24 hours.
+The protocol version stays 1, and the helper sends only answers which every extension of protocol version 1 reads. An extension with this helper is never answered untruly and never saves a second copy. A helper from before this rule answers `UNAVAILABLE` for an attempt which it does not know, or which it knows as not saved and older than 24 hours.
 
-The paired helper is a copy in Kareero's data folder. Installing a newer Kareero does not replace it: the browser must be unpaired and paired again.
+The paired helper is a copy in Kareero's data folder, on Linux only. After an install or a rollback, the installer [gives a paired browser the helper of the active release](../../firefox-listing-recovery/contracts/paired-witness.md#on-linux-the-receiver-follows-the-active-release), so an update to a release with this rule brings it to the browser. If the installer cannot do that, it says why and how to pair the browser again; until then the browser does not use the helper of that release.
 
 ## Records kept
 
