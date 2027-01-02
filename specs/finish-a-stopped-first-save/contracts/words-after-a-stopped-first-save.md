@@ -6,6 +6,12 @@ Opening a page, reading and **Check** write nothing in any state. An action is o
 
 A visit learns the state when it reads: on opening, and on **Check** or reading again after a save whose answer was lost. Words which are still on the page stay readable and selectable beside the state and while the action runs. After the action they are back in the editor, unsaved, and only the person's own save sends them. An application report has no written words: its report form's two choices follow [its own rule](../../record-prior-application/contracts/prior-application-history.md#set-up-application-reports-again). The store's current content is shown beside them whenever it holds any, because another window may have saved meanwhile. Kareero's explanation of the state comes first, then the buttons, then the typed words, so the explanation stays beside the button however long the words are. In every state, closing asks before it discards typed words.
 
+### A follow which stops while the page stays open
+
+Followed companies learns the state also when **Check this follow** cannot confirm the follow, and when a lookup of an official page fails. The page then reads the list again. When the list is in one of the states below, the state takes the place of the follow form: its explanation and button, then the typed address and reason, read-only, under their field names **Official company page** and **Why you follow**. A list which can be read keeps the form and its ordinary messages.
+
+Leaving asks first, with **Stay here** and **Discard reason**, or **Discard address** when only an address was typed. After the action the follow form returns with both fields filled and editable, and the companies already followed for this goal named above them, under **Followed for this goal**. Nothing is looked up or followed until the person presses again.
+
 ## The states
 
 `{record}` is "report", "private note" or "followed company". `{records}` is "application reports", "private notes" or "followed companies".
@@ -62,5 +68,6 @@ Today a page which cannot be read says that it can stay unavailable in this vers
 | A saved note found by a set up is named by the status line, and words equal to the stored note are not called unsaved. | Renderer tests of the note page. |
 | The explanation, the buttons and then the typed words follow each other. | Renderer tests of the note page. |
 | A set up which was not started keeps its state and says that Kareero was busy. | Renderer tests of the note page. |
+| A Check which cannot confirm, and a failed lookup, show a stopped list's state with the typed address and reason, which return to the form after the action. | Renderer tests of the followed companies page with each answer. |
 | A passing failure to open a file gives no state, and the next reading does. | Native test of the classification, and an account case which refuses one opening and compares every byte. |
 | Opening a page in any state sends no write. | The native cases compare every byte before and after opening. |
