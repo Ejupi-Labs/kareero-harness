@@ -17,6 +17,7 @@ This contract holds for any job in any country. No field, format or order belong
 | Showing the details on the pages which show a CV or a letter | Built |
 | Showing the details on the two-column CV pages | Built |
 | Preparing new documents with the details, and saying what was not added | Built |
+| Saying on the packet page what each file of a packet holds | Built |
 | Asking before an application goes out without name or contact details | Not built yet |
 
 ## The details
@@ -199,7 +200,7 @@ A saved CV draft offers **Use my new contact details** when the saved details gi
 
 ## What the person reads
 
-Where a CV or letter is reviewed, in the saved CV draft and in the letter editor:
+Where a CV or letter is reviewed, in the saved CV draft and in the letter editor, and under each file [of a packet](packet-document-identity.md#say-what-kareero-knows-about-the-files-of-a-packet):
 
 | Situation | Words | Way forward |
 |---|---|---|
@@ -208,7 +209,7 @@ Where a CV or letter is reviewed, in the saved CV draft and in the letter editor
 | No email and no phone | Kareero did not add an email or phone to this document. | **Add contact details** |
 | The saved details give another block | Your contact details changed after this document was prepared. | Prepare the document again, or for a saved CV draft **Use my new contact details** |
 | A line of the text is exactly the name of the block | Your name is also in the text, so it appears twice. | Change the text |
-| Imported file | Kareero does not check what this file contains. | none, said [where files go out](#sending-without-details) |
+| Imported file | Kareero does not check what this file contains. | none, said on [the packet page](packet-document-identity.md#say-what-kareero-knows-about-the-files-of-a-packet) and where files go out |
 | The saved details cannot be read | Kareero could not read your contact details. | **Open Career profile** |
 
 - The words say what Kareero did, because a name may already stand in the person's own text. The first row stands alone. The next two can stand together.
