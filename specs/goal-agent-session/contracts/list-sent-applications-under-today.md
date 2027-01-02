@@ -22,7 +22,7 @@ When anything is listed, or something cannot be read, the same two records are n
 
 ## Settings from Career documents
 
-Settings at the top opens Settings also from the Career documents page which was opened from Applications, as it does from other pages. Typed history drafts are asked about first. Back from that Settings page returns to Applications.
+Settings at the top opens Settings also from the Career documents page which was opened from Applications, as it does from other pages. Nothing is asked first: a mapping which is open on that page is kept. Back from that Settings page returns to Applications.
 
 ## What is listed
 

@@ -42,7 +42,7 @@ The written file is read only to learn its parts and is never kept. What is show
 ## Recorded requests and reviews
 
 - A recorded wording request keeps the file digest which it was approved with. The revision's record has to give the request's review digest over that digest, and the saved file of a finished request is compared as above.
-- A wording request which was not finished can always be read. Finishing it still writes the file first and is refused when that file is not the approved one byte for byte, as after a change of the sources: I review the wording again.
+- A wording request which was not finished can always be read. Finishing it still writes the file first and is refused when that file is not the approved one byte for byte, as where another system or release writes it. **Check this save** then says that this save cannot be finished as I approved it, and what I can do: copy my wording, choose **Cancel edit**, open the paragraph again and save it there. **Review wording** stays unavailable for the unfinished request, and a two-column preview of this CV is refused until a wording edit is saved.
 - A two-column review which was made is compared with the file composed today part by part. Save keeps the reviewed file, not the composed one.
 
 ## What stays as it was
@@ -60,4 +60,16 @@ The written file is read only to learn its parts and is never kept. What is show
 | A saved edited CV of an earlier version opens on Linux and Windows with the same words and bytes. | The test for the saved edited CV and letter runs on both. |
 | A file written by another system, with the same parts, is accepted; a changed, added, missing, repeated, reordered, longer or compressed part and anything outside the parts is refused. | Tests of the comparison on invented files. |
 | A file with other header fields is still refused where its digest is not the recorded one. | A test replaces the saved file of an edited CV, of a personal letter and of an edited letter claim. |
-| Every check in the table accepts a saved file where today's writer gives other bytes with the same parts, and what is read, kept and saved is the saved file. | Tests which save as usual and then read while the writer writes as the other kind of system: an edited, reordered and shortened CV with its list and packet, recorded wording requests, a personal letter and its claim, a recorded Save of an edited letter and a two-column review. |
+| Every check in the table accepts a saved file where today's writer gives other bytes with the same parts, and what is read, kept and saved is the saved file. | Tests which save as usual and then read while the writer writes as the other kind of system: an edited, reordered and shortened CV with its list and packet, a shortened CV in that list while its original review is missing, recorded wording requests, a personal letter and its claim, a recorded Save of an edited letter and a two-column review, without and with a photo. |
+| Every check in the table refuses where the saved file and what is written for it say different words while every recorded digest agrees. | One table test with a case for each check. The check of an edited CV has its own test. |
+| An unfinished wording request which cannot be finished says what I can do, and what it names is on the screen. | An interface test of **Check this save**. |
+
+## How each refusal is reached
+
+A test keeps a file which says other words than its record, with the digests over it, wherever the reading still arrives at the check:
+
+- the saved CV checks, the recorded Save of an edited letter: the test writer gives other words for that one file while it is saved, so that every digest is made over them;
+- the review of a personal letter: the test changes the file of a kept store and the digests over it;
+- a two-column review, on repeating it and on Save: reading the record already refuses a kept file which says other words, so the test writer gives other words after the review was made;
+- the claim of a personal copy of a letter: the test checks the claim of a kept store while the writer gives other words for it, because its digests are not made outside the product;
+- a recorded wording request: the check reads no file. It compares the request with what preparing it again gives, so the test changes the words in the recorded request and the digest over it.
