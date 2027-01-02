@@ -514,8 +514,8 @@ fn with_sources<T>(
 }
 
 pub(crate) fn expected(config: &Path, root: &Path, request: &Request) -> Result<Expected, Error> {
-    // No preparation puts contact details on a document yet.
-    expected_with_details(config, root, request, None)
+    let details = saved_contact_details(root)?;
+    expected_with_details(config, root, request, details.as_ref())
 }
 
 /// With contact details the letter is also composed, without being kept, to
@@ -690,8 +690,12 @@ pub(crate) fn prepare(
     request: &Request,
     intent: &Intent,
 ) -> Result<Review, Error> {
-    // No preparation puts contact details on a document yet.
-    prepare_with_details(reviews, config, root, request, intent, None)
+    // A recorded preparation answers without reading the details again.
+    if let Some(operation) = existing(root, request)? {
+        return replay(config, root, &operation, request, intent);
+    }
+    let details = saved_contact_details(root)?;
+    prepare_with_details(reviews, config, root, request, intent, details.as_ref())
 }
 
 /// The details stand on the frozen source draft. They are not among the inputs

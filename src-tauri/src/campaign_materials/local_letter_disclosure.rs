@@ -554,6 +554,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_local_letter_request_holds_the_contact_details() {
+        let root = tempfile::tempdir().unwrap();
+        crate::contact_details::marker::save(root.path());
+        let source = "Counted stock for the evening shift.";
+        let item = career_documents::inspect("experience.txt", source.as_bytes().to_vec()).unwrap();
+        let stored = DocumentStore::new(root.path())
+            .import(
+                &item,
+                &item.metadata().token,
+                &item.metadata().content_digest,
+                "narrative",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        let mut proposal = input(root.path());
+        proposal.literal = Some(ProvidedLiteral {
+            version: stored.file_version_id.clone(),
+            digest: stored.content_digest.clone(),
+            span: ByteSpan {
+                start: 0,
+                end: source.len(),
+            },
+        });
+        let (selected, _) =
+            select_text(root.path(), &proposal, &official_observation(), &[]).unwrap();
+        let request = FrozenLetterRequest::for_selected("local-model", &selected).unwrap();
+        let shown = serde_json::to_string(request.review()).unwrap();
+        crate::contact_details::marker::assert_absent(&shown);
+        crate::contact_details::marker::assert_absent(&String::from_utf8_lossy(request.body()));
+    }
+
+    #[test]
     fn disclosed_literal_preserves_the_exact_saved_utf8_range() {
         let root = tempfile::tempdir().unwrap();
         let source = "Unselected start\r\nÉquipe de Genève\r\nUnselected end";

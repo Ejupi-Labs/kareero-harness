@@ -156,6 +156,18 @@ def delay_timeout_witness(result, delay):
     return shifted | {"deadlineProof": proof}
 
 
+def start_of_pretended_conversion(folder):
+    """Return a start time from the stamp of a file written now.
+
+    Linux stamps a file with a coarse clock which can be behind time.time_ns(). A start taken from
+    that clock can be later than the stamp of a file written after it.
+    """
+    with tempfile.TemporaryDirectory(dir=folder) as marker:
+        path = Path(marker) / "started"
+        cv.write_new(path, b"started")
+        return cv.snapshot(path, 16).facts["createdNs"]
+
+
 def portable_guard(path):
     return path.open("rb")
 
@@ -588,7 +600,7 @@ class ConversionBoundaryTests(unittest.TestCase):
 
     def test_fresh_valid_pdf_snapshot_is_bound_to_opened_bytes(self):
         def convert(_path, _profile, out, deadline):
-            start = time.time_ns()
+            start = start_of_pretended_conversion(self.root)
             (out / cv.PDF_NAME).write_bytes(self.stale)
             return {"launched": True, "timeout": False, "cleanup": True, "terminatedOwnedTree": False,
                     "exit": 0, "treeExitCodes": [0], "deadlineSeconds": deadline, "issue": None,
@@ -628,7 +640,7 @@ class ConversionBoundaryTests(unittest.TestCase):
 
     def test_unparseable_fresh_file_never_completes_fresh_pdf_stage(self):
         def malformed(_path, _profile, out, deadline):
-            start = time.time_ns()
+            start = start_of_pretended_conversion(self.root)
             (out / cv.PDF_NAME).write_bytes(b"not a PDF")
             return {"launched": True, "timeout": False, "cleanup": True, "terminatedOwnedTree": False,
                     "exit": 0, "treeExitCodes": [0], "deadlineSeconds": deadline, "issue": None,
@@ -2350,7 +2362,7 @@ class ReviewChainTests(unittest.TestCase):
             return faces, {"registered": [], "files": files, "enabled": catalog}
 
         def render(path, profile, out, deadline):
-            start = time.time_ns() - 10**6
+            start = start_of_pretended_conversion(out.parent)
             launch_order = time.monotonic_ns()
             cv.write_new(out / cv.PDF_NAME, cls.pdfs[cv.sha(path.read_bytes())])
             exited = time.time_ns()

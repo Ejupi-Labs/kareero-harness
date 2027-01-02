@@ -1,7 +1,8 @@
 //! Native lineage for explicitly selected campaign CV reviews.
 use super::{
     Draft, Error, Kind, Operation, Review, Selection, Stored, career_document_db, evidence_digest,
-    history_view, lookup_in, storage_schema, store, valid_id, validate_operation,
+    history_view, lookup_in, saved_contact_details, storage_schema, store, valid_id,
+    validate_operation,
 };
 use crate::contact_details::{self, DocumentDetails};
 use crate::vacancy_assessment::matching::ObservationVersion;
@@ -1417,15 +1418,6 @@ pub(crate) fn stage(root: &Path, input: StageInput) -> Result<OrderSave, Error> 
         let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
         prepare_order_in(db, &draft, input)
     })
-}
-
-/// The block which a document prepared now would hold.
-fn saved_contact_details(root: &Path) -> Result<Option<DocumentDetails>, Error> {
-    match contact_details::read(root) {
-        contact_details::Stored::None => Ok(None),
-        contact_details::Stored::Saved { record } => Ok(DocumentDetails::of(&record.details)),
-        contact_details::Stored::Unreadable { .. } => Err(Error::ContactDetailsUnreadable),
-    }
 }
 
 #[derive(Deserialize)]

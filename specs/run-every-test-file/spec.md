@@ -4,7 +4,7 @@ Workflows named test files one by one, so a new file could stay unrun without an
 
 ## Behavior
 
-- A workflow runs whole test folders by discovery. The hosted log shows the number of tests run in each folder.
+- A workflow runs whole test folders by discovery, in one process or split over several. The hosted log shows the number of tests run in each folder.
 - The interface tests run on Linux as well as on Windows.
 - A guard fails when a test file is neither run by a workflow nor listed with a reason. A file run only by a manually started workflow counts as run.
 - The list of checks run by hand lives beside the guard. Each entry says what the check needs and how to run it.

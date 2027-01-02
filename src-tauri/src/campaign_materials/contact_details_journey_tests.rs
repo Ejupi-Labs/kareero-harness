@@ -1,5 +1,5 @@
 //! A draft which holds contact details, through every path which rebuilds it.
-//! Nothing in the application prepares one yet. Invented people and work.
+//! Invented people and work.
 use super::*;
 
 #[path = "other_system_file_tests.rs"]
@@ -964,7 +964,7 @@ fn an_edited_cv_takes_new_details_or_none_and_keeps_the_rest() {
     });
 }
 
-/// A campaign draft whose original holds no details, as every one does today.
+/// A campaign draft whose original holds no details, because none are saved.
 async fn prepared_without_details(root: &Path) -> (draft_order_fixture::Adoption, DraftView) {
     let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
     let request = material(
@@ -1236,38 +1236,14 @@ fn details_which_do_not_fit_the_record_are_refused_before_anything_is_recorded()
         let root = directory.path();
         let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
         let limit = crate::campaign_materials::RECORD_LIMIT;
-        let review = |facts: &[FactChoice]| {
-            Reviews::default()
-                .review(root, material(&adoption, Kind::Cv, facts.to_vec()))
-                .unwrap()
-        };
-        let length =
-            |facts: &[FactChoice]| serde_json::to_string(&review(facts).draft).unwrap().len();
-        // Facts of the longest length until another one would not fit.
-        let mut facts = vec![fact(root, &"a".repeat(2000))];
-        let one = length(&facts);
-        facts.push(fact(root, &"b".repeat(2000)));
-        let mut size = length(&facts);
-        let each = size - one;
-        while size + each < limit {
-            facts.push(fact(root, &"c".repeat(2000)));
-            size += each;
-        }
-        // The last one then leaves room for less than a full set of details.
-        facts.push(fact(root, "d"));
-        let short = length(&facts);
-        let room = 100;
-        facts.pop();
-        facts.push(fact(root, &"e".repeat(1 + (limit - room - short) / 3)));
-        let review = review(&facts);
+        let facts = facts_near_the_record_limit(root, &adoption);
+        let review = Reviews::default()
+            .review(root, material(&adoption, Kind::Cv, facts))
+            .unwrap();
         let size = serde_json::to_string(&review.draft).unwrap().len();
-        assert!(size <= limit && limit - size < 2 * room, "{size}");
+        assert!(size <= limit && limit - size < 2 * ROOM, "{size}");
         let view = selected(root, &review);
-        let long = Details {
-            name: Some("Long Placeholder".into()),
-            lines: vec!["x".repeat(200), "y".repeat(200), "z".repeat(190)],
-            ..Details::default()
-        };
+        let long = long_details();
         keep_details(root, &long);
         assert_eq!(
             stage(root, use_details(&view, block_of(&long))),
@@ -1280,6 +1256,152 @@ fn details_which_do_not_fit_the_record_are_refused_before_anything_is_recorded()
             ..Details::default()
         };
         give(root, &view, &short);
+    });
+}
+
+/// Room which the record of a CV near its limit leaves, less than long details take.
+const ROOM: usize = 100;
+
+fn long_details() -> Details {
+    Details {
+        name: Some("Long Placeholder".into()),
+        lines: vec!["x".repeat(200), "y".repeat(200), "z".repeat(190)],
+        ..Details::default()
+    }
+}
+
+/// The facts of a CV whose record leaves about `ROOM` bytes below its limit.
+fn facts_near_the_record_limit(
+    root: &Path,
+    adoption: &draft_order_fixture::Adoption,
+) -> Vec<FactChoice> {
+    let limit = crate::campaign_materials::RECORD_LIMIT;
+    let length = |facts: &[FactChoice]| {
+        let review = Reviews::default()
+            .review(root, material(adoption, Kind::Cv, facts.to_vec()))
+            .unwrap();
+        serde_json::to_string(&review.draft).unwrap().len()
+    };
+    // Facts of the longest length until another one would not fit.
+    let mut facts = vec![fact(root, &"a".repeat(2000))];
+    let one = length(&facts);
+    facts.push(fact(root, &"b".repeat(2000)));
+    let mut size = length(&facts);
+    let each = size - one;
+    while size + each < limit {
+        facts.push(fact(root, &"c".repeat(2000)));
+        size += each;
+    }
+    // The last one then leaves room for less than a full set of details.
+    facts.push(fact(root, "d"));
+    let short = length(&facts);
+    facts.pop();
+    facts.push(fact(root, &"e".repeat(1 + (limit - ROOM - short) / 3)));
+    facts
+}
+
+/// The material reviews which were recorded.
+fn reviews_kept(root: &Path) -> i64 {
+    read(root, |db| {
+        db.query_row("SELECT count(*) FROM material_reviews", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| Error::StoreUnavailable)
+    })
+    .unwrap()
+    .unwrap_or_default()
+}
+
+fn damage_the_details(root: &Path) {
+    std::fs::write(root.join("contact-details.json"), "{").unwrap();
+    assert!(matches!(
+        contact_details::read(root),
+        Stored::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn a_new_cv_and_letter_carry_the_details_which_are_saved_when_they_are_prepared() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let facts = vec![fact(root, "Counted test cartons.")];
+        let prepare = |kind| {
+            let request = material(&adoption, kind, facts.clone());
+            reviews
+                .review(root, request.clone())
+                .map(|review| (request, review))
+        };
+        let mut without = Vec::new();
+        for kind in [Kind::Cv, Kind::Letter] {
+            let (_, review) = prepare(kind).unwrap();
+            assert_eq!(review.draft.contact_details, None);
+            without.push(review);
+        }
+        // Details saved with every field empty are no details: the same work
+        // is written to the same bytes.
+        keep_details(root, &Details::default());
+        for (kind, earlier) in [Kind::Cv, Kind::Letter].into_iter().zip(&without) {
+            let (_, review) = prepare(kind).unwrap();
+            assert_eq!(review.draft.contact_details, None);
+            assert_eq!(review.content_digest, earlier.content_digest);
+        }
+
+        keep_details(root, &invented());
+        let mut carried = Vec::new();
+        for kind in [Kind::Cv, Kind::Letter] {
+            let (request, review) = prepare(kind).unwrap();
+            assert_eq!(review.draft.contact_details, Some(block()));
+            let document = reviews.save(root, &review.operation).unwrap();
+            assert_eq!(word_lines(root, &document), expected(&review.draft));
+            carried.push((request, review.operation));
+        }
+
+        // A recorded preparation answers as recorded, whatever is saved now.
+        keep_details(root, &named("Later Placeholder"));
+        for (request, operation) in &carried {
+            let lost = reviews.review(root, request.clone()).unwrap();
+            assert_eq!(&lost.operation, operation);
+            assert_eq!(lost.draft.contact_details, Some(block()));
+        }
+        damage_the_details(root);
+        let kept = reviews_kept(root);
+        for (request, operation) in &carried {
+            let lost = reviews.review(root, request.clone()).unwrap();
+            assert_eq!(&lost.operation, operation);
+        }
+        // Details which cannot be read are never left out silently.
+        for kind in [Kind::Cv, Kind::Letter] {
+            assert_eq!(
+                prepare(kind).map(drop),
+                Err(Error::ContactDetailsUnreadable)
+            );
+        }
+        assert_eq!(reviews_kept(root), kept);
+    });
+}
+
+#[test]
+fn a_new_cv_which_fits_only_without_its_details_is_refused_before_it_is_kept() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::current_campaign(root, goal(root), "42").await;
+        let mut facts = facts_near_the_record_limit(root, &adoption);
+        let kept = reviews_kept(root);
+        keep_details(root, &long_details());
+        let prepare = |facts: &[FactChoice]| {
+            Reviews::default()
+                .review(root, material(&adoption, Kind::Cv, facts.to_vec()))
+                .map(drop)
+        };
+        assert_eq!(prepare(&facts), Err(Error::TooLongWithContactDetails));
+        // Too long even without them is not put down to the details.
+        facts.push(fact(root, &"f".repeat(2000)));
+        assert_eq!(prepare(&facts), Err(Error::ReviewUnavailable));
+        assert_eq!(reviews_kept(root), kept);
     });
 }
 
@@ -1623,4 +1745,45 @@ fn the_kept_page_replies_are_what_the_commands_answer() {
             "the replies changed: delete {path:?} and run again, then run the page tests"
         );
     });
+}
+
+#[test]
+fn a_record_with_the_block_is_one_held_row_without_the_names_of_its_fields() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let cv = |contribution| material(&adoption, Kind::Cv, vec![fact(root, contribution)]);
+        reviews.review(root, cv("Counted test cartons.")).unwrap();
+        keep_details(root, &invented());
+        let signed = reviews.review(root, cv("Printed labels.")).unwrap();
+        let path = root.join(crate::campaign_materials::FILE);
+        // A version without the block cannot rebuild the record, as here.
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE material_reviews SET docx=zeroblob(length(docx)) WHERE operation=?",
+                [signed.operation.operation_id.to_string()],
+            )
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let rows = || {
+            let page = reviews.catalogue(root, goal_id, None).unwrap();
+            let page = serde_json::to_value(page).unwrap();
+            page["reviews"].as_array().unwrap().clone()
+        };
+        let held = |rows: &[serde_json::Value]| {
+            rows.iter()
+                .filter_map(|row| row["reason"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(held(&rows()), ["newer"]);
+        let _earlier = crate::campaign_materials::catalogue::forget_contact_fields();
+        let listed = rows();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(held(&listed), ["newer"]);
+        assert!(std::fs::read(&path).unwrap() == before);
+    })
 }
