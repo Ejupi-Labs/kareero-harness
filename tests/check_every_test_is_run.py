@@ -342,6 +342,15 @@ class Starters:
                 return True
         return False
 
+    def holding(self, modules):
+        """Return each file which holds one of these modules, with a line which stands in it."""
+        for path, around in self.around.items():
+            for outer in self.modules[path]:
+                for module in modules:
+                    inner = module[len(outer):]
+                    if module[:len(outer)] == outer and inner in around:
+                        yield path, around.index(inner)
+
     def declarations(self, path, constant):
         """Return the lines of the file which declare a constant of this name."""
         declares = re.compile(rf" *(?:pub(?:\([^)]*\))? +)?(?:const|static) +{constant} *:")
@@ -385,8 +394,9 @@ class Starters:
             targets = {user[:-above] for user in (
                 module + self.around[other][index] for module in self.modules[other])}
             if not targets & self.modules_declaring(constant):
-                # The parent declares none: its file takes the constant in.
-                return self.imports(other, index, path, constant, declared, shared)
+                # The parent declares none: the file which holds it takes the constant in.
+                return any(self.imports(parent, line, path, constant, declared, shared)
+                           for parent, line in self.holding(targets))
             return any(module + self.around[path][declared] in targets for module in self.modules[path])
         if written:
             # A module of that name right below the use hides those of the same name elsewhere.
@@ -546,9 +556,10 @@ def single_test_problems(root, files):
                 unnamed[form] += 1
                 stopped.append(f"{path}::{form}" + (f" ({unnamed[form]})" if unnamed[form] > 1 else ""))
     entries = listed(root)
-    found = [f"{test}: it does not run by itself and {NOT_RUN} does not name it (list it there, also when a hosted "
-             "job runs it on some systems; if another test starts it, list it only if nothing does: "
-             "specs/open-documents-of-earlier-versions/spec.md says under Limits which starts are missed)"
+    found = [f"{test}: it does not run by itself and {NOT_RUN} does not name it (if another test starts it, write "
+             "its name where the guard follows it; if nothing starts it, list it there with the reason, also when a "
+             "hosted job runs it on some systems: specs/open-documents-of-earlier-versions/spec.md says under Limits "
+             "which starts are missed)"
              for test in sorted(set(stopped)) if test not in entries]
     found += [f"{test}: listed in {NOT_RUN} but it runs, or no longer exists"
               for test in entries if test not in stopped]
