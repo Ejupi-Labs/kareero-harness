@@ -23,7 +23,7 @@ The normal Gmail campaign delivery continues to reopen the same saved packet, co
 
 ## A filled form: reservation, stop and the person's answer
 
-**The job is reserved from filling.** From the moment a form is reserved for filling, the job is reserved in the shared application history, as it is for a claimed submission. Until the person stops the form with the answer that they did not submit it, Kareero refuses a second form, a reviewed Gmail send, an automatic approval, a test portal application and every other goal for that job. An automatic approval which passed the job by while it was reserved does not come back to it. A version of Kareero which does not know this rule reads the reservation as an application already recorded.
+**The job is reserved from filling.** From the moment a form is reserved for filling, the job is reserved in the shared application history, as it is for a claimed submission. Until the person stops the form with the answer that they did not submit it, Kareero refuses a second form, a reviewed Gmail send, an automatic approval, a test portal application and every other goal for that job. A version of Kareero which does not know this rule reads the reservation as an application already recorded.
 
 **One stop on every system.** A form which is `placement_uncertain`, `placed` or `approved` can be stopped from its saved record, with a live browser session or without one, also on a system which fills no forms. The stop names the attempt, its review digest and the revision which was read, and carries the person's answer to the question whether they submitted the form in Chrome themselves:
 
