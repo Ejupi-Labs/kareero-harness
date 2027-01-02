@@ -10,7 +10,7 @@ A work branch usually changes one area, while a manual start of the Checks workf
 | Part | Jobs |
 | --- | --- |
 | `linux` | `linux-native`, `linux-lint`, `linux-saved-criteria-count` |
-| `windows` | `windows-arm64`, `windows-script-tests` |
+| `windows` | `windows-arm64`, `windows-arm64-campaign-materials-tests`, `windows-arm64-interface-tests`, `windows-arm64-lints-and-separate-crates`, `windows-script-tests` |
 | `accounts` | `applicant-account-programs`, `applicant-account-part`, `applicant-account` |
 | `interface` | `interface-tests-linux`, `every-test-is-run` |
 | `others` | `linux-installed-applicant`, `script-tests`, `retained-cv-files`, `retained-cv-tests`, `ordinary-saved-pages-arm64` |
