@@ -536,20 +536,14 @@ pub(crate) fn with_historicals<T>(
         let WritingStoreState::Sources(sources) = &released.observation()?.outcome else {
             return Err(Unconfirmed);
         };
-        let mut sources = sources.iter();
-        let guards: Vec<_> = letters
-            .iter()
-            .map(|(proof, _)| {
-                // The verified initialized ledger establishes original genesis
-                // even after later revisions. Today's head is never selected.
-                let direction = match proof.direction.identity() {
-                    None => DirectionEvidence::VerifiedEmpty {},
-                    Some(_) => DirectionEvidence::from_revision(sources.next()?.as_ref()?).ok()?,
-                };
-                (direction == proof.direction).then(|| Guard {
+        let recorded = letters.iter().map(|(proof, _)| &proof.direction);
+        let guards: Vec<_> = recorded_directions(recorded, sources)
+            .into_iter()
+            .map(|direction| {
+                Some(Guard {
                     owner,
                     released: Rc::clone(&released),
-                    direction,
+                    direction: direction?,
                     mode: Mode::Historical,
                 })
             })
@@ -570,6 +564,28 @@ pub(crate) fn with_historicals<T>(
         Ok(result)
     })
     .map_err(|_| Error::ReviewUnavailable)?
+}
+
+/// Give each letter the direction which it recorded, where the store still
+/// holds exactly that. `sources` answers in order the letters which name a
+/// revision, and each of them uses up its answer, also when it does not verify.
+#[cfg(target_os = "linux")]
+fn recorded_directions<'a>(
+    recorded: impl Iterator<Item = &'a DirectionEvidence>,
+    sources: &[Option<DirectionRevision>],
+) -> Vec<Option<DirectionEvidence>> {
+    let mut sources = sources.iter();
+    recorded
+        .map(|recorded| {
+            // The verified initialized ledger establishes original genesis
+            // even after later revisions. Today's head is never selected.
+            let found = match recorded.identity() {
+                None => DirectionEvidence::VerifiedEmpty {},
+                Some(_) => DirectionEvidence::from_revision(sources.next()?.as_ref()?).ok()?,
+            };
+            (found == *recorded).then_some(found)
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -767,5 +783,41 @@ impl Guard<'_> {
         self.recheck()?;
         serde_json::from_value(serde_json::json!({"version":"v1","expected":expected}))
             .map_err(|_| Error::ReviewUnavailable)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_letter_without_its_direction_leaves_the_following_letters_theirs() {
+    let revision = |number: u64| DirectionRevision {
+        direction: Uuid::from_u128(1),
+        revision: number,
+        predecessor: number - 1,
+        operation: Uuid::from_u128(2),
+        state: DirectionRevisionState::Withdrawn,
+        content: None,
+        actor: writing_store::DirectionActor::Applicant,
+        confirmed_at: 1,
+    };
+    let evidence = |number| DirectionEvidence::from_revision(&revision(number)).unwrap();
+    let recorded = [
+        evidence(2),
+        evidence(3),
+        DirectionEvidence::VerifiedEmpty {},
+        evidence(4),
+        evidence(5),
+    ];
+    // The store holds no third revision, and another one where the fourth was.
+    let sources = [
+        Some(revision(2)),
+        None,
+        Some(revision(6)),
+        Some(revision(5)),
+    ];
+    let found = recorded_directions(recorded.iter(), &sources);
+    let expected = [true, false, true, false, true];
+    assert_eq!(found.len(), recorded.len());
+    for ((found, recorded), expected) in found.iter().zip(&recorded).zip(expected) {
+        assert!(*found == expected.then(|| recorded.clone()));
     }
 }
