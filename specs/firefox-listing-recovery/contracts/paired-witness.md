@@ -174,13 +174,13 @@ When the renewal cannot be done:
 > If a file was changed, move it to another folder first. Then pair Chrome again:
 > *the `unpair` command and the `pair` command, with the recorded extension*
 
-The commands use full paths. They carry `XDG_DATA_HOME` if it is set. For Chrome, Chromium and Edge they carry `CHROME_CONFIG_HOME` with the recorded configuration folder, unless that folder is `~/.config` and neither `CHROME_CONFIG_HOME` nor `XDG_CONFIG_HOME` is set.
+The commands use full paths. The `pair` command carries `--not-sandboxed` when `pair` would otherwise refuse the browser as one installed in a sandbox (see below) and the manager which runs the command knows the option. They carry `XDG_DATA_HOME` if it is set. For Chrome, Chromium and Edge they carry `CHROME_CONFIG_HOME` with the recorded configuration folder, unless that folder is `~/.config` and neither `CHROME_CONFIG_HOME` nor `XDG_CONFIG_HOME` is set.
 
 When the commands cannot reach the recorded registration, the recorded registration of Chrome, Chromium or Edge is outside the present home folder and its configuration folder is not `CHROME_CONFIG_HOME` (the commands would pair the browser of that other home), or the record cannot be read, the last part is instead: "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:" followed by those of the record, the pairing file, the copy and the registration at the browser's usual place under the present settings which exist. A recorded registration at another place is not listed and is left as it is: it still names the copy, so the browser works again once the copy is back. A later `pair` which meets such a file names it and asks for it to be moved to another folder. With an unreadable record the name is "Your browser", and the registrations of all four browsers at their usual places are listed.
 
 A folder reached through a link stops the printed commands too, until the real folder is there again. The warning or the refused command names the link and says to put the real folder there, and nothing else: another path to the same folder is refused for a browser which is already paired.
 
-`status` writes nothing. It reads the record and the three files and is silent when the pairing has the receiver of the active release and the other two files are as recorded, except for the refused folders above. Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
+`status` writes nothing. It reads the record and the three files and says nothing about the pairing's files when the pairing has the receiver of the active release and the other two files are as recorded, except for the refused folders above. It can still speak about the package of the paired browser (see below). Otherwise it shows the same words, with the reason for what it found: a missing or changed file, a registration which does not fit, a linked folder, or "The pairing has the receiver of another release."
 
 A folder which is refused because it is shared is named with the `chmod` command which stops sharing it, without advice to run the last command again: after a rollback that would select the other release.
 
@@ -190,7 +190,7 @@ A folder which is refused because it is shared is named with the `chmod` command
 - Each refusal above leaves every file as it was, the installation ends with exit code 0 and the usual JSON, and the printed commands, or moving the listed files away and pairing, lead to a working pair once what the reason names is repaired.
 - The exit code and standard output are the same when standard error is closed, full or no longer read.
 - A stop before each file operation of the renewal, also two stops in a row, is healed by `unpair` and by a further renewal.
-- `status` warns after a renewal which could not be done, also when the copy is missing, writes nothing, and is silent when the pairing is right or no browser is paired.
+- `status` warns after a renewal which could not be done, also when the copy is missing, writes nothing, and is silent when the pairing is right and no browser package is to be named, or no browser is paired.
 - With a right copy behind a linked or shared folder of the registration, `install` and `status` give the reason for Firefox and say nothing for Chrome. For Firefox the same holds for the folder of the copy. A data folder which is a link or which a group or others can write to is named for every browser.
 - A renewal by `install` or `rollback` which changes the copy still names a folder which the receiver refuses.
 - A `pair` which meets a file it did not write names that file and replaces nothing. When that file is a registration which names a receiver present in another data folder, the refusal names that data folder too and says that the installation there stops receiving listings from this browser when the file is moved.
@@ -198,3 +198,45 @@ A folder which is refused because it is shared is named with the `chmod` command
 - The folder of the old copy is flushed between removing that copy and replacing the record.
 
 Verify with `tests/browser-pairing`, which uses temporary home folders and no real browser. With two real packages of different revisions, `tests/desktop-distribution/linux_installed.py` also compares the paired copy with the receiver of the installed release. No workflow starts it; run it by hand as an ordinary user: `python3 -B tests/desktop-distribution/linux_installed.py EARLIER.tar.gz LATER.tar.gz`. It uses a temporary home folder of its own.
+
+## On Linux, a browser installed as a Snap or a Flatpak
+
+A Snap or a Flatpak runs the browser in a sandbox. The browser does not look where pairing writes the registration, or it cannot start the receiver outside the sandbox. Kareero does not support such a browser yet. Ubuntu's own Firefox and Chromium are Snaps. The receiver, its launch checks, the registration and the record are the same as before, and nothing here is a security check.
+
+### What Kareero looks for
+
+One table in the [registration tool](../../../tools/pair_listing_browser.py) says for each browser and kind of package what its name is and whether Kareero supports it, so that one entry can change alone. Every entry is unsupported now: the Snaps `firefox` and `chromium` and the Flatpaks `org.mozilla.firefox`, `com.google.Chrome`, `org.chromium.Chromium` and `com.microsoft.Edge`.
+
+- A Snap is installed when `current` exists below `/snap/NAME` or `/var/lib/snapd/snap/NAME`.
+- A Flatpak is installed when `app/ID/current` exists below `/var/lib/flatpak`, `~/.local/share/flatpak`, `$XDG_DATA_HOME/flatpak` or `$FLATPAK_USER_DIR`.
+- An ordinary copy is found by its real program files, never by a command alone, which on Ubuntu only starts the Snap. Chrome is `/opt/google/chrome/chrome`, Edge `/opt/microsoft/msedge/msedge`, Chromium its program in `/usr/lib/chromium`, `/usr/lib64/chromium` or `/usr/lib64/chromium-browser`. Firefox is a folder with `libxul.so`: any `firefox*` folder below `/usr/lib*` or `/opt`, or the folder of a `firefox`, `firefox-esr`, `firefox-beta`, `firefox-devedition` or `firefox-nightly` found in `PATH`.
+- A Firefox whose `platform.ini` says it is older than 153, which the add-on needs, is not a copy to send a person to. One whose version cannot be read counts.
+
+Custom Flatpak installations, browsers inside containers and an archive of Mozilla which is neither below `/opt` nor in `PATH` are not found.
+
+### What the person reads
+
+`unpair` looks at none of this. Without a Snap or Flatpak of the chosen browser, `pair` does what it did before, plus the last sentence below.
+
+When the only copy found of the chosen browser is in a sandbox, `pair` ends with exit code 1 before it creates or changes anything. The words are, in this order:
+
+1. "Nothing was paired.", or "The existing pairing was not changed." when an installation record exists.
+2. That the only copy found is a Snap or a Flatpak, which Kareero does not support yet; for a Firefox which is too old, its folder and the version needed.
+3. The next step, which names the kind of package: Firefox 153 or newer as Mozilla's own deb or rpm package; Google Chrome or Microsoft Edge from their makers as a deb or rpm package; Google Chrome instead of Chromium, and instead of Edge on ARM64. When a pairing is recorded, unpairing it comes first, except for a Firefox pairing when Firefox is what to install: that one needs no new pairing.
+4. Last, how to go on with another copy: run the command again with `--not-sandboxed`. The choice is not recorded.
+
+When an ordinary copy is there too, pairing works and says which folder's browser to send listings from. After pairing with `--not-sandboxed` it says that the pairing is for the copy outside a Snap or Flatpak. Every successful `pair` ends with "The connection is confirmed when a first listing arrives in the Browser inbox."
+
+When a browser is paired and its only copy found is in a sandbox, `status`, `install` and `rollback` say on standard error that listings from it may never arrive, what to do, and that nothing has to change for a person who uses another copy which is neither a Snap nor a Flatpak. They change no file, exit code or JSON because of this. "You do not need to pair again" is left out when they have just advised pairing again.
+
+The installed manager passes `--not-sandboxed` on, and after the refusal of the registration tool it adds nothing.
+
+### Acceptance
+
+- For each browser with only a Snap or Flatpak, `pair` is refused and the home folder is unchanged, also when a pairing is recorded.
+- With an ordinary copy too, pairing works and names its folder. A command which only starts the Snap, and an older Firefox, do not count.
+- `--not-sandboxed` pairs, and `unpair` works with only a sandboxed copy present.
+- `status`, `install` and `rollback` keep exit code and JSON and write nothing for this, and the commands they print lead to a working pair.
+- A refusal is the last thing printed.
+
+Verify with `tests/browser-pairing`. Its tests start the tools with the hidden option `--system-root`, which replaces `/` for what is looked for here, so that they do not depend on the browsers of the computer. No real Snap, Flatpak or browser is started by these tests.
