@@ -163,6 +163,9 @@ pub(crate) enum Listed {
         #[serde(flatten)]
         sent: Sent,
         packet: Operation,
+        /// Kareero did not submit this form, so Today does not list it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        filled_only: bool,
     },
     Unlisted(Sent),
     ImportedHistory,
@@ -650,7 +653,8 @@ struct Row {
 #[derive(Default)]
 struct History {
     rows: Vec<Row>,
-    forms: Vec<(String, Operation)>,
+    /// Each with whether Kareero did not submit it.
+    forms: Vec<(String, Operation, bool)>,
     imported: bool,
     incomplete: bool,
 }
@@ -719,11 +723,13 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
                 Listed::GmailApprovals(sent)
             } else if row.mail {
                 Listed::GoalApplications(sent)
-            } else if let Some((_, packet)) = found.forms.iter().find(|(id, _)| *id == row.attempt)
+            } else if let Some((_, packet, filled_only)) =
+                found.forms.iter().find(|(id, ..)| *id == row.attempt)
             {
                 Listed::FormPage {
                     sent,
                     packet: packet.clone(),
+                    filled_only: *filled_only,
                 }
             } else if test_portal_listed && portal.iter().any(|item| item.attempt_id == row.attempt)
             {
@@ -860,7 +866,10 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             .into_iter()
             .find(|form| form.attempt_id.to_string() == row.attempt)
         {
-            found.forms.push((row.attempt.clone(), form.binding.packet));
+            let filled_only = !matches!(form.state, FormState::Uncertain | FormState::Confirmed);
+            found
+                .forms
+                .push((row.attempt.clone(), form.binding.packet, filled_only));
         }
     }
     Ok(())

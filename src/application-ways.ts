@@ -31,7 +31,7 @@ const portalStates = ['not_paired', 'damaged', 'paired', 'documents_changed', 'n
 type Sent = { goalId: string; goalTitle: string | null; confirmed: boolean };
 export type Listed =
   | (Sent & { listed: 'goal_applications' | 'gmail_approvals' | 'test_portal_applications' | 'unlisted' })
-  | (Sent & { listed: 'form_page'; packet: PacketOperation })
+  | (Sent & { listed: 'form_page'; packet: PacketOperation; filledOnly?: boolean })
   | { listed: 'imported_history' };
 
 export type ApplicationWays = {
@@ -136,7 +136,9 @@ export function earlierApplication(listed: Listed, goalId: string, packet: Saved
     gmail_approvals: `It is listed under Manage Gmail approvals of ${goal}.`,
     test_portal_applications: 'It is a test portal attempt, listed under Applications.',
     form_page: (samePacket(listed, packet) ? 'The browser form of these saved documents was used for it.'
-      : `A browser form of ${goal}, from other saved documents, was used for it.`) + ' It is listed under Today, Applications.',
+      : `A browser form of ${goal}, from other saved documents, was used for it.`) +
+      (listed.listed === 'form_page' && listed.filledOnly ? ' Kareero has no record of submitting it.'
+        : ' It is listed under Today, Applications.'),
     unlisted: `Kareero keeps this job reserved for ${goal}, and no list shows the attempt.`,
   }[listed.listed];
   const button = !samePacket(listed, packet) && links?.canOpen(listed) ? buttonLabels[listed.listed] : null;

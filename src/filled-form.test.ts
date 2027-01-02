@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mountApplicationDelivery, type ApplicationDelivery } from './application-delivery';
-import type { ApplicationWays } from './application-ways';
+import { earlierApplication, type ApplicationWays } from './application-ways';
 import { waysToApply } from './application-ways.test-fixture';
 import type { PacketReceipt } from './campaign-document-packet';
 import type { FormAnswer } from './filled-form';
@@ -638,3 +638,13 @@ it.each(['have not answered', 'cannot be read'])(
     expect(root.textContent).not.toMatch(advice);
     expect(root.textContent!.includes('Read the ways again')).toBe(how === 'cannot be read');
   });
+
+it.each([
+  [true, 'Kareero has no record of submitting it.'],
+  [false, 'It is listed under Today, Applications.'],
+])('says that Today lists a form only once it was submitted (filled only: %s)', (filledOnly, words) => {
+  const listed = { ...formEntry(otherDocuments), filledOnly };
+  const { sentence } = earlierApplication(listed, id(3), { kind: 'documents', operation: packet.operation! });
+  expect(sentence).toContain(words);
+  expect(sentence.includes('Today')).toBe(!filledOnly);
+});

@@ -2872,7 +2872,7 @@ pub(crate) fn exercise_companion_claim(
     assert!(ways(Browser::Unsupported).form == Form::UnsupportedHere);
     assert!(matches!(
         submitted.earlier.applications.as_slice(),
-        [Listed::FormPage { sent, packet }] if sent.confirmed && *packet == binding.packet
+        [Listed::FormPage { sent, packet, filled_only: false }] if sent.confirmed && *packet == binding.packet
     ));
     let verified = companion_application::status(root, &goal, attempt).unwrap();
     assert_eq!(verified.receipt.unwrap(), done);

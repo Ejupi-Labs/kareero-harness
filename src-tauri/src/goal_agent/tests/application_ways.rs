@@ -462,6 +462,7 @@ fn the_page_and_the_native_read_agree_on_the_names() {
             packet_version_id: uuid::Uuid::nil(),
             review_digest: "0".repeat(64),
         },
+        filled_only: false,
     };
     assert!(
         serde_json::to_value(form).unwrap()

@@ -2,7 +2,7 @@
 //! they did not submit it. Every case runs on one saved job.
 
 use super::super::{
-    application_ways::{Browser, Form, SavedPacket, describe},
+    application_ways::{Browser, Form, Listed, SavedPacket, describe},
     companion_application::{self as ledger, RequestBinding},
     delivery_reports::Answer,
     history,
@@ -273,6 +273,7 @@ fn a_placement_which_was_not_confirmed(job: &Job<'_>) {
         .unwrap();
     assert_eq!(refused.code, "duplicate_application");
     ways(job, Form::Filled, true);
+    assert_eq!(filled_only(job), [true]);
     assert_eq!(
         job.stop(&filled, Answer::NotSubmitted),
         Ok("placement_stopped")
@@ -296,6 +297,24 @@ fn ways(job: &Job<'_>, form: Form, recorded: bool) {
     assert_eq!(!answer.earlier.applications.is_empty(), recorded);
 }
 
+/// For each form named as an earlier application, whether Kareero did not submit
+/// it, so that Today does not list it.
+fn filled_only(job: &Job<'_>) -> Vec<bool> {
+    let operation = job.selection.packet.clone().into();
+    describe(job.root, &SavedPacket::Documents { operation }, || {
+        Browser::Paired
+    })
+    .unwrap()
+    .earlier
+    .applications
+    .iter()
+    .filter_map(|listed| match listed {
+        Listed::FormPage { filled_only, .. } => Some(*filled_only),
+        _ => None,
+    })
+    .collect()
+}
+
 fn a_placed_form_and_a_corrected_answer(job: &Job<'_>) {
     let filled = job.fill(true);
     assert_eq!(job.answered(&filled), None);
@@ -306,6 +325,7 @@ fn a_placed_form_and_a_corrected_answer(job: &Job<'_>) {
     );
     assert!(job.reserved());
     ways(job, Form::AttemptRecorded, true);
+    assert_eq!(filled_only(job), [false]);
     job.submission_is_refused(&filled);
     assert_eq!(job.stop(&filled, Answer::Submitted), Ok("uncertain"));
     assert_eq!(job.answers(&filled), 1);
