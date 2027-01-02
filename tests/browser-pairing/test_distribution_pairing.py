@@ -1,9 +1,12 @@
 """Exercise the installed Linux management command with a built native receiver and an owned profile."""
+import contextlib
+import fcntl
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -123,6 +126,272 @@ class InstalledBrowserPairing(unittest.TestCase):
                     self.assertEqual((data.stat().st_ino, data.read_bytes()), baseline)
                     for other in locations.values():
                         self.assertFalse((other / (HOST + ".json")).exists())
+
+
+LISTING = {"schemaVersion": 1, "source": {"kind": "odoo-recruitment", "origin": "http://127.0.0.1:18669",
+           "listingId": "1", "originalUrl": "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1"},
+           "title": "Kareero Fixture — Synthetic Research Associate", "employer": None,
+           "excerpt": "Synthetic vacancy for the local Kareero recruitment fixture.", "observedAt": "2026-11-30T12:00:00Z"}
+LISTING_SHA256 = hashlib.sha256(
+    json.dumps(LISTING, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+KEPT = "Its receiver, the program which passes your listings to Kareero, is now the one of this release."
+NOT_RENEWED = "does not use this release of Kareero yet."
+
+
+def two_releases(scratch, built_host):
+    """The release of this source with the built receiver, and an earlier one whose
+    receiver differs by one byte and whose manager never touches a pairing."""
+    programs = scratch / "programs"
+    programs.mkdir()
+    for name in ("kareero", "kareero-cli", "kareero-listing-host", "kareero-connection-secret"):
+        (programs / name).symlink_to(built_host)
+    spec = importlib.util.spec_from_file_location("package_unix", ROOT / "tools/distribution/package_unix.py")
+    package = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package)
+    with patch.object(package, "check_linux_desktop_dbus"), patch.object(package, "verify_linux_package_program"):
+        archive = package.linux_archive(ROOT, programs, scratch, package.revision(ROOT, pinned=True), "0.1.0")
+    releases = []
+    for name in ("earlier", "current"):
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(scratch / name, filter="data")
+        releases.append(next((scratch / name).iterdir()))
+    earlier = releases[0]
+    release = json.loads((earlier / "release.json").read_bytes())
+    release.update(format=2, revision="b" * 40)
+    for name in ("LICENSE", "SOURCE.json", "INSTALL.txt"):
+        del release["files"][name]
+        (earlier / name).unlink()
+    manager = (earlier / "linux_install.py").read_text().replace(
+        '\nif __name__ == "__main__":', '\nrenew_or_report_pairing = lambda *_, **__: None\n\nif __name__ == "__main__":')
+    (earlier / "linux_install.py").write_text(manager)
+    (earlier / "kareero-listing-host").write_bytes(built_host.read_bytes() + b"\0")
+    for name in ("linux_install.py", "kareero-listing-host"):
+        data = (earlier / name).read_bytes()
+        release["files"][name] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    (earlier / "release.json").write_text(json.dumps(release))
+    return releases
+
+
+@unittest.skipUnless(sys.platform == "linux", "The installed manager targets Linux.")
+class PairedReceiverFollowsTheRelease(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        built_host = Path(os.environ["KAREERO_TEST_LISTING_HOST"]).resolve(strict=True)
+        scratch = Path(cls.enterClassContext(tempfile.TemporaryDirectory(prefix="paired-releases-")))
+        cls.earlier, cls.current = two_releases(scratch, built_host)
+
+    def start(self, browser="chrome", config="config", pair=True):
+        """The earlier release in a new home, with a paired browser and one sent listing."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="paired-home-"))).resolve()
+        self.browser = browser
+        self.use(root / "home", config)
+        self.home.mkdir(mode=0o700)
+        self.install(self.earlier)
+        if not pair:
+            return
+        origin = [] if browser == "firefox" else ["--extension-origin", ORIGIN]
+        self.manage("pair", "--browser", browser, *origin)
+        self.operation = str(uuid.uuid4())
+        self.receipt = self.send("SUBMIT")["commitReceiptId"]
+
+    def use(self, home, config="config"):
+        self.home = home
+        self.env = {"HOME": str(home), "PATH": os.defpath, "XDG_DATA_HOME": str(home / "data"),
+                    "XDG_CONFIG_HOME": str(home / config), "PYTHONDONTWRITEBYTECODE": "1"}
+        self.app = home / "data/com.ejupilabs.kareero"
+        self.record = self.app / "listing-host-install.json"
+        self.copy = self.app / "native-messaging/kareero-listing-host"
+        folder = (home / ".mozilla/native-messaging-hosts" if self.browser == "firefox"
+                  else home / config / "google-chrome/NativeMessagingHosts")
+        self.manifest = folder / (HOST + ".json")
+
+    def run_manager(self, program, *args):
+        done = subprocess.run([sys.executable, "-B", program, *args], env=self.env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, "the manager failed")
+        self.assertNotIn("Traceback", done.stderr)
+        # The last line is the receipt, also after the words of pairing and unpairing.
+        self.assertIn("revision", json.loads(done.stdout.splitlines()[-1]))
+        return done.stderr
+
+    def manage(self, *args):
+        """The installed manager. Returns what it says beside its receipt."""
+        return self.run_manager(self.home / ".local/bin/kareero-distribution", *args)
+
+    def install(self, release):
+        return self.run_manager(release / "linux_install.py", "install")
+
+    def send(self, kind):
+        request = {"version": 1, "kind": kind, "operationId": self.operation, "exchangeId": str(uuid.uuid4()),
+                   "payloadSha256": LISTING_SHA256, **({"payload": LISTING} if kind == "SUBMIT" else {})}
+        body = json.dumps(request).encode()
+        args = [str(self.manifest), ADDON] if self.browser == "firefox" else [ORIGIN]
+        receiver = json.loads(self.manifest.read_bytes())["path"]
+        done = subprocess.run([receiver, *args], env=self.env, input=struct.pack("=I", len(body)) + body,
+                              capture_output=True, timeout=20)
+        self.assertEqual(done.returncode, 0, "the receiver refused")
+        return json.loads(done.stdout[4:])
+
+    def has_receiver_of(self, release):
+        self.assertTrue(self.copy.read_bytes() == (release / "kareero-listing-host").read_bytes(),
+                        "the paired copy is not the receiver of that release")
+
+    def still_confirmed(self):
+        self.assertEqual(self.send("STATUS")["commitReceiptId"], self.receipt)
+
+    def pairing_files(self):
+        return [(path.stat().st_ino, path.stat().st_mtime_ns)
+                for path in (self.record, self.app / "listing-companion.origin", self.copy, self.manifest)]
+
+    def paste(self, words):
+        """Run the printed commands in a shell which knows only HOME and PATH."""
+        lines = [line.strip() for line in words.splitlines() if line.startswith("  ")]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            done = subprocess.run(["bash", "-c", line], env={"HOME": str(self.home), "PATH": os.defpath},
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, "a printed command failed")
+
+    def move_listed_files_and_pair(self, words):
+        self.assertIn("move these files to another folder", words)
+        listed = [Path(line.strip()) for line in words.splitlines() if line.startswith("  ")]
+        aside = self.home / "moved"
+        aside.mkdir()
+        for number, path in enumerate(listed):
+            shutil.move(path, aside / str(number))
+        origin = [] if self.browser == "firefox" else ["--extension-origin", ORIGIN]
+        self.manage("pair", "--browser", self.browser, *origin)
+        self.has_receiver_of(self.current)
+        return listed
+
+    def warned(self, words, reason):
+        self.assertIn(f"{self.browser.capitalize()} {NOT_RENEWED}", words)
+        self.assertIn("Kareero itself is ready to use.", words)
+        self.assertIn("Reason: " + reason, words)
+        self.assertNotIn("run the command again", words)
+
+    def test_update_and_rollback_give_the_receiver_of_the_active_release(self):
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser):
+                self.start(browser)
+                self.has_receiver_of(self.earlier)
+                untouched = (self.manifest.stat().st_ino, self.manifest.read_bytes())
+                words = self.install(self.current)
+                self.assertEqual(words, f"Kareero kept the {browser.capitalize()} pairing. {KEPT}\n")
+                self.has_receiver_of(self.current)
+                self.still_confirmed()
+                written = self.pairing_files()
+                self.assertEqual(self.install(self.current), "")
+                self.assertEqual(self.manage("status"), "")
+                self.assertTrue(self.pairing_files() == written, "a pairing which is right was written")
+                self.assertIn(KEPT, self.manage("rollback"))
+                self.has_receiver_of(self.earlier)
+                self.still_confirmed()
+                # The earlier manager switches forward and leaves the pairing.
+                self.assertEqual(self.manage("rollback"), "")
+                written = self.pairing_files()
+                words = self.manage("status")
+                self.warned(words, "The pairing has the receiver of another release.")
+                self.assertTrue(self.pairing_files() == written, "status wrote")
+                self.assertTrue((self.manifest.stat().st_ino, self.manifest.read_bytes()) == untouched,
+                                "the registration changed")
+                self.paste(words)
+                self.has_receiver_of(self.current)
+                self.still_confirmed()
+                self.assertEqual(self.manage("status"), "")
+
+    def test_without_a_paired_browser_nothing_is_said_or_created(self):
+        self.start(pair=False)
+        self.assertEqual(self.install(self.current), "")
+        self.assertEqual(self.manage("status"), "")
+        self.assertFalse(self.app.exists())
+
+    def test_a_pairing_which_cannot_be_renewed_is_left_and_the_printed_commands_work(self):
+        cases = ("changed copy", "missing registration", "shared folder", "data folder in use")
+        for browser, case in [("chrome", case) for case in cases] + [("firefox", "changed copy")]:
+            with self.subTest(browser=browser, case=case):
+                self.start(browser)
+                held = contextlib.ExitStack()
+                self.addCleanup(held.close)
+                if case == "changed copy":
+                    with self.copy.open("ab") as stream:
+                        stream.write(b" ")
+                    reason = f"An installed path was replaced or changed; leaving it untouched: {self.copy}"
+                elif case == "missing registration":
+                    self.manifest.unlink()
+                    reason = f"A file of the pairing is missing: {self.manifest}"
+                elif case == "shared folder":
+                    self.manifest.parent.chmod(0o777)
+                    reason = f"{self.manifest.parent} is shared"
+                else:
+                    lock = os.open(self.app, os.O_RDONLY)
+                    held.callback(os.close, lock)
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    reason = "Kareero is using its data folder. Close Kareero."
+                before = {path: path.read_bytes() for path in (self.record, self.copy)}
+                words = self.install(self.current)
+                self.warned(words, reason)
+                self.assertTrue(all(path.read_bytes() == data for path, data in before.items()), "changed")
+                warning = self.manage("status")
+                self.warned(warning, "The pairing has the receiver of another release.")
+                held.close()
+                if case == "changed copy":
+                    self.copy.rename(self.home / "moved")
+                elif case == "shared folder":
+                    command = next(line for line in words.splitlines() if "chmod go-w" in line)
+                    command = command[command.index("chmod go-w"):]
+                    subprocess.run(["bash", "-c", command], check=True, env={"PATH": os.defpath})
+                self.paste(words)
+                self.has_receiver_of(self.current)
+                self.still_confirmed()
+                self.assertEqual(self.manage("status"), "")
+
+    def test_the_printed_commands_reach_a_pairing_below_another_configuration_folder(self):
+        self.start(config="chosen folder")
+        self.env["CHROME_CONFIG_HOME"] = self.env.pop("XDG_CONFIG_HOME")
+        with self.copy.open("ab") as stream:
+            stream.write(b" ")
+        words = self.install(self.current)
+        self.assertIn("CHROME_CONFIG_HOME=", words)
+        self.copy.rename(self.home / "moved")
+        self.paste(words)
+        self.has_receiver_of(self.current)
+        self.still_confirmed()
+
+    def test_a_rollback_which_meets_a_shared_folder_keeps_the_earlier_release(self):
+        self.start()
+        self.install(self.current)
+        self.manifest.parent.chmod(0o777)
+        words = self.manage("rollback")
+        self.warned(words, f"{self.manifest.parent} is shared")
+        self.manifest.parent.chmod(0o700)
+        self.paste(words)
+        self.has_receiver_of(self.earlier)
+
+    def test_a_renamed_home_and_an_unreadable_record_list_the_files_to_move(self):
+        for browser in ("chrome", "firefox"):
+            with self.subTest(browser=browser, case="renamed home"):
+                self.start(browser)
+                renamed = self.home.with_name("renamed")
+                self.home.rename(renamed)
+                self.use(renamed)
+                # The links of the installation still name the old home.
+                for folder in (self.home / ".local/bin", self.home / "data/applications"):
+                    shutil.rmtree(folder)
+                words = self.install(self.current)
+                listed = self.move_listed_files_and_pair(words)
+                self.assertIn(self.record, listed)
+            with self.subTest(browser=browser, case="unreadable record"):
+                self.start(browser)
+                self.record.write_bytes(b"{")
+                words = self.install(self.current)
+                self.assertIn(f"Your browser {NOT_RENEWED}", words)
+                listed = self.move_listed_files_and_pair(words)
+                self.assertCountEqual(listed, [self.record, self.app / "listing-companion.origin",
+                                               self.copy, self.manifest])
+        self.record.write_bytes(b"{")
+        self.env["XDG_CONFIG_HOME"] = "relative"
+        self.assertIn(f"Your browser {NOT_RENEWED}", self.manage("status"))
 
 
 if __name__ == "__main__":

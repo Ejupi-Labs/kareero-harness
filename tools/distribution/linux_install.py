@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import subprocess
 import stat
 import sys
@@ -16,7 +17,8 @@ import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
-from pair_listing_browser import BROWSERS, absolute, ensure_directory, flush_directory, read_file, write_new
+from pair_listing_browser import (BROWSERS, absolute, configuration, ensure_directory, flush_directory, paths_for,
+                                  read_file, read_record, renew, write_new)
 
 SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
@@ -362,6 +364,60 @@ def install(root, here, old, bin_dir, apps):
         activate(root, new, old["active"] if old else None)
 
 
+def pairing_commands(record, manager):
+    """The commands which pair the recorded browser again from any terminal, or
+    None when they cannot reach its registration."""
+    browser = record["browser"]
+    folder = absolute(record["manifestPath"]).parents[2]
+    settings, origin = {"XDG_DATA_HOME": os.environ.get("XDG_DATA_HOME")}, ""
+    if browser == "firefox":
+        if folder != configuration(browser):
+            return None
+    else:
+        if not folder.is_dir() or folder.resolve() != folder:
+            return None
+        origin = " --extension-origin " + shlex.quote(record["origin"])
+        if (folder != absolute(os.environ["HOME"]) / ".config"
+                or os.environ.get("CHROME_CONFIG_HOME") or os.environ.get("XDG_CONFIG_HOME")):
+            settings["CHROME_CONFIG_HOME"] = str(folder)
+    run = " ".join([*(f"{name}={shlex.quote(value)}" for name, value in settings.items() if value),
+                    shlex.quote(str(manager))])
+    return [f"{run} unpair --browser {browser}", f"{run} pair --browser {browser}{origin}"]
+
+
+def renew_or_report_pairing(app, receiver, manager, *, change):
+    """Give a paired browser the receiver of the active release, or say what the
+    person can do. Without change, only say it."""
+    record_path = app / "listing-host-install.json"
+    name, browsers, commands = "Your browser", tuple(BROWSERS), None
+    try:
+        record = read_record(record_path)
+        if record is None:
+            return
+        name, browsers = record["browser"].capitalize(), (record["browser"],)
+        commands = pairing_commands(record, manager)
+        if not change:
+            if record["files"]["executable"][2] != hashed(read(receiver)):
+                raise ValueError("The pairing has the receiver of another release.")
+        elif renew(app, receiver):
+            print(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
+                  "is now the one of this release.", file=sys.stderr)
+    # The release is already selected. No fault of the pairing may undo or hide that.
+    except Exception as error:
+        if commands:
+            advice = f"If a file was changed, move it to another folder first. Then pair {name} again:"
+        else:
+            advice = "To pair it again, move these files to another folder. Then use the pair command in INSTALL.txt:"
+            files = [record_path]
+            for browser in browsers:
+                with contextlib.suppress(KeyError, ValueError):
+                    files.extend(paths_for(app, configuration(browser), browser).values())
+            commands = [str(path) for path in dict.fromkeys(files) if os.path.lexists(path)]
+        print(f"{name} does not use this release of Kareero yet. Until you pair it again, sending a listing can fail "
+              "or show faults of another release. Kareero itself is ready to use.",
+              f"Reason: {error}", advice, *("  " + command for command in commands), sep="\n", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     task = parser.add_subparsers(dest="action", required=True)
@@ -424,6 +480,9 @@ def main():
                 if args.extension_origin is not None:
                     command.extend(["--extension-origin", args.extension_origin])
             subprocess.run(command, check=True)
+        else:
+            renew_or_report_pairing(root.parent / "com.ejupilabs.kareero", payload / "kareero-listing-host",
+                                    bin_dir / "kareero-distribution", change=args.action != "status")
         print(json.dumps({"revision": active["active"]["revision"], "previous": active["previous"],
                           "desktop": str(bin_dir / "kareero"), "cli": str(bin_dir / "kareero-cli"),
                           "menu": str(apps / "com.ejupilabs.kareero.desktop"),
