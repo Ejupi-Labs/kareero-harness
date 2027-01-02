@@ -261,6 +261,13 @@ def shared_directory(path, owner):
     )
 
 
+def linked_folder(directory):
+    return RegistrationError(
+        f"{directory} is a link. Kareero does not use a folder which is reached through a link. "
+        "Put the real folder there, or use a path without links."
+    )
+
+
 def ensure_directory(path):
     # Accept a user's normal home, system ancestors, and sticky temp roots used
     # by isolated profiles. Nothing writable by another user may parent a file.
@@ -270,6 +277,8 @@ def ensure_directory(path):
         except FileExistsError:
             pass
         metadata = directory.lstat()
+        if stat.S_ISLNK(metadata.st_mode):
+            raise linked_folder(directory)
         sticky_root = metadata.st_uid == 0 and bool(metadata.st_mode & stat.S_ISVTX)
         if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid not in (0, os.getuid()):
             raise RegistrationError(f"Untrusted directory: {directory}")
@@ -284,7 +293,12 @@ def ensure_directory(path):
 
 def read_file(path, limit, mode=None):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as stream:
+    descriptor = os.open(path, flags)
+    # Python would report a folder by the number of the open file, without its path.
+    if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise RegistrationError(f"A folder is where a file belongs: {path}")
+    with os.fdopen(descriptor, "rb") as stream:
         metadata = os.fstat(stream.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > limit:
             raise RegistrationError(f"Expected a bounded regular file: {path}")
@@ -344,6 +358,16 @@ def valid_principal(browser, value):
 
 
 def read_record(path):
+    try:
+        return parsed_record(path)
+    except RegistrationError:
+        raise
+    except (ValueError, TypeError, RecursionError):
+        # What Python says about such bytes helps nobody.
+        raise RegistrationError(f"The record of the pairing is damaged: {path}") from None
+
+
+def parsed_record(path):
     try:
         data, _ = read_file(path, 8192, 0o600)
     except FileNotFoundError:
@@ -549,12 +573,48 @@ def lock_for_renewal(descriptor):
             time.sleep(0.01)
 
 
+def recorded_paths(app, record):
+    # The recorded registration counts, whatever is set for this command.
+    return {**paths_for(app, app, record["browser"]), "manifest": absolute(record["manifestPath"])}
+
+
+def inspect_pairing(app, record, host):
+    """Read the recorded pairing against the receiver of a release, and write
+    nothing. Returns its paths, what pairing would write now and whether the
+    copy already is that receiver. Refuses any other file of the pairing."""
+    paths = recorded_paths(app, record)
+    data = payloads(paths, binary_bytes(host), record["origin"])
+    digests = {kind: hashlib.sha256(value).hexdigest() for kind, value in data.items()}
+    current = check_inventory(paths, record)
+    for kind in ("pairing", "manifest"):
+        if not current[kind][0]:
+            raise RegistrationError(f"A file of the pairing is missing: {paths[kind]}")
+        # Otherwise the browser may start a copy in another folder.
+        if digests[kind] != record["files"][kind][2]:
+            raise RegistrationError("The browser's registration does not fit this release and this data folder.")
+    right = current["executable"][0] and digests["executable"] == record["files"]["executable"][2]
+    return paths, data, right
+
+
+def refuse_linked_folders(paths):
+    for path in paths.values():
+        for folder in reversed(path.parents):
+            if folder.is_symlink():
+                raise linked_folder(folder)
+
+
 def renew(app, host):
     """Give the recorded pairing the receiver of another release and say whether
     it changed. Only the copy of the receiver and the record are written."""
     record_path = app / "listing-host-install.json"
     if not os.path.lexists(record_path):
         return False
+    # A pairing which is right needs nothing, whoever holds its folders. Anything
+    # else is looked at again below, which gives the reason.
+    with contextlib.suppress(OSError, ValueError):
+        record = read_record(record_path)
+        if record is None or inspect_pairing(app, record, host)[2]:
+            return False
     ensure_directory(app)
     with contextlib.ExitStack() as stack:
         lock = os.open(app, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -563,22 +623,13 @@ def renew(app, host):
         record = read_record(record_path)
         if record is None:
             return False
-        # The recorded registration counts, whatever is set for this command.
-        paths = {**paths_for(app, app, record["browser"]), "manifest": absolute(record["manifestPath"])}
+        paths = recorded_paths(app, record)
         target = paths["executable"]
         ensure_directory(target.parent)
-        if paths["manifest"].parent.exists():
+        if os.path.lexists(paths["manifest"].parent):
             ensure_directory(paths["manifest"].parent)
-        data = payloads(paths, binary_bytes(host), record["origin"])
-        digests = {kind: hashlib.sha256(value).hexdigest() for kind, value in data.items()}
-        current = check_inventory(paths, record)
-        for kind in ("pairing", "manifest"):
-            if not current[kind][0]:
-                raise RegistrationError(f"A file of the pairing is missing: {paths[kind]}")
-            # Otherwise the browser may start a copy in another folder.
-            if digests[kind] != record["files"][kind][2]:
-                raise RegistrationError("The browser's registration does not fit this release and this data folder.")
-        if current["executable"][0] and digests["executable"] == record["files"]["executable"][2]:
+        paths, data, right = inspect_pairing(app, record, host)
+        if right:
             return False
         for path in paths.values():
             staged(path, record["id"]).unlink(missing_ok=True)

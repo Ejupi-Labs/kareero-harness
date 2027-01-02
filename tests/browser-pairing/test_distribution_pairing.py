@@ -332,8 +332,9 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                 words = self.install(self.current)
                 self.warned(words, reason)
                 self.assertTrue(all(path.read_bytes() == data for path, data in before.items()), "changed")
-                warning = self.manage("status")
-                self.warned(warning, "The pairing has the receiver of another release.")
+                # Status names a wrong file; it takes no lock and changes no folder.
+                self.warned(self.manage("status"), reason if case in ("changed copy", "missing registration")
+                            else "The pairing has the receiver of another release.")
                 held.close()
                 if case == "changed copy":
                     self.copy.rename(self.home / "moved")
@@ -345,6 +346,57 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
                 self.has_receiver_of(self.current)
                 self.still_confirmed()
                 self.assertEqual(self.manage("status"), "")
+
+    def test_a_linked_folder_is_named_and_the_printed_commands_work_without_it(self):
+        for browser, linked in (("chrome", "config"), ("firefox", ".mozilla")):
+            with self.subTest(browser=browser):
+                self.start(browser)
+                folder, moved = self.home / linked, self.home / "other disk"
+                folder.rename(moved)
+                folder.symlink_to(moved)
+                reason = f"{folder} is a link."
+                words = self.install(self.current)
+                self.warned(words, reason)
+                self.warned(self.manage("status"), reason)
+                folder.unlink()
+                moved.rename(folder)
+                self.paste(words)
+                self.has_receiver_of(self.current)
+                self.still_confirmed()
+                # A right pairing behind a link is no matter of the release.
+                folder.rename(moved)
+                folder.symlink_to(moved)
+                self.assertEqual(self.install(self.current), "")
+                self.assertEqual(self.manage("status"), "")
+
+    def test_status_names_a_missing_copy(self):
+        self.start()
+        self.install(self.current)
+        self.copy.unlink()
+        words = self.manage("status")
+        self.warned(words, f"A file of the pairing is missing: {self.copy}")
+        self.paste(words)
+        self.has_receiver_of(self.current)
+
+    def test_an_error_output_which_cannot_be_written_changes_neither_code_nor_json(self):
+        manager = self.current / "linux_install.py"
+        for renewable in (True, False):
+            for output in ("closed", "full", "unread"):
+                with self.subTest(renewable=renewable, output=output):
+                    self.start()
+                    if not renewable:
+                        self.manifest.unlink()
+                    command = [sys.executable, "-B", str(manager), "install"]
+                    read, write = os.pipe()
+                    os.close(read)
+                    with open("/dev/full", "wb") as full, open(write, "wb") as unread:
+                        if output == "closed":
+                            command = ["bash", "-c", 'exec "$@" 2>&-', "bash", *command]
+                        done = subprocess.run(command, env=self.env, stdout=subprocess.PIPE, timeout=30,
+                                              stderr={"closed": None, "full": full, "unread": unread}[output])
+                    self.assertEqual(done.returncode, 0)
+                    self.assertEqual(len(done.stdout.splitlines()), 1)
+                    self.assertIn("revision", json.loads(done.stdout))
 
     def test_the_printed_commands_reach_a_pairing_below_another_configuration_folder(self):
         self.start(config="chosen folder")
@@ -392,6 +444,25 @@ class PairedReceiverFollowsTheRelease(unittest.TestCase):
         self.record.write_bytes(b"{")
         self.env["XDG_CONFIG_HOME"] = "relative"
         self.assertIn(f"Your browser {NOT_RENEWED}", self.manage("status"))
+
+
+@unittest.skipUnless(sys.platform == "linux", "The installed manager targets Linux.")
+class ManagerReportsEveryFaultOfAPairing(unittest.TestCase):
+    def test_a_fault_of_any_kind_is_said_and_does_not_stop_the_installation(self):
+        tools = ROOT / "tools"
+        with patch.object(sys, "path", [str(tools), *sys.path]):
+            spec = importlib.util.spec_from_file_location("linux_install", tools / "distribution/linux_install.py")
+            manager = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(manager)
+        said = []
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work)
+            with (patch.object(manager, "read_record", side_effect=RuntimeError("unforeseen")),
+                  patch.object(manager, "say", lambda *lines: said.extend(lines)),
+                  patch.dict(os.environ, {"HOME": work})):
+                manager.renew_or_report_pairing(app, app / "receiver", app / "manager", change=True)
+        self.assertIn(f"Your browser {NOT_RENEWED}", said[0])
+        self.assertEqual(said[1], "Reason: unforeseen")
 
 
 if __name__ == "__main__":

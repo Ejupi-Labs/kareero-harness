@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "pair_listing_browser.py"
 NAME = "com.ejupilabs.kareero.listing.json"
@@ -143,7 +144,70 @@ class ReceiverRenewal(unittest.TestCase):
         moved = self.home / "moved"
         folder.rename(moved)
         folder.symlink_to(moved)
-        self.refused("Untrusted directory")
+        self.refused("is a link")
+        with self.assertRaisesRegex(self.tool.RegistrationError, "is a link"):
+            self.tool.refuse_linked_folders(self.paths)
+
+    def test_a_linked_or_shared_data_folder_or_folder_of_the_copy_is_refused(self):
+        self.paired()
+        for folder in (self.app, self.paths["executable"].parent):
+            with self.subTest(folder=folder.name):
+                folder.chmod(0o777)
+                self.refused("is shared")
+                folder.chmod(0o700)
+                moved = self.home / "moved"
+                folder.rename(moved)
+                folder.symlink_to(moved)
+                self.refused("is a link")
+                folder.unlink()
+                moved.rename(folder)
+
+    def test_a_pairing_which_is_right_is_left_without_a_word(self):
+        self.paired()
+        written = self.files()
+        folder = self.paths["manifest"].parent
+        lock = os.open(self.app, os.O_RDONLY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        self.assertIs(self.tool.renew(self.app, self.old), False)
+        moved = self.home / "moved"
+        folder.rename(moved)
+        folder.symlink_to(moved)
+        self.assertIs(self.tool.renew(self.app, self.old), False)
+        folder.unlink()
+        moved.rename(folder)
+        self.assertTrue(self.files() == written, "a pairing which is right was changed")
+
+    def test_a_write_which_fails_leaves_no_hidden_file(self):
+        self.paired()
+        before = self.files()
+        real = self.tool.write_new
+        for failing in ("kareero-listing-host", "listing-host-install.json"):
+            def write(path, data, mode):
+                written = real(path, data, mode)
+                if path.name.startswith("." + failing):
+                    raise OSError("no space")
+                return written
+
+            with self.subTest(failing=failing), unittest.mock.patch.object(self.tool, "write_new", write):
+                with self.assertRaisesRegex(OSError, "no space"):
+                    self.tool.renew(self.app, self.new)
+                self.assertTrue(self.files() == before, "a failed write left a file")
+
+    def test_a_record_or_copy_which_cannot_be_read_is_named_in_words(self):
+        self.paired()
+        intact = self.record.read_bytes()
+        value = json.loads(intact)
+        badly_typed = {**value, "files": {**value["files"], "executable": [0, 0, 7]}}
+        for data in (b"{", b"\xff", self.tool.json_bytes({**value, "id": "x"}), self.tool.json_bytes(badly_typed)):
+            with self.subTest(data=len(data)):
+                self.record.write_bytes(data)
+                self.refused("The record of the pairing is damaged: .*listing-host-install.json")
+        self.record.write_bytes(intact)
+        copy = self.paths["executable"]
+        copy.unlink()
+        copy.mkdir()
+        self.refused("A folder is where a file belongs: .*kareero-listing-host")
 
     def test_a_copied_data_folder_and_another_registration_text_are_refused(self):
         self.paired()

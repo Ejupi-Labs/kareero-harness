@@ -17,8 +17,9 @@ import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
-from pair_listing_browser import (BROWSERS, absolute, configuration, ensure_directory, flush_directory, paths_for,
-                                  read_file, read_record, renew, write_new)
+from pair_listing_browser import (BROWSERS, absolute, configuration, ensure_directory, flush_directory,
+                                  inspect_pairing, paths_for, read_file, read_record, refuse_linked_folders,
+                                  renew, write_new)
 
 SECRET_HELPER = "kareero-connection-secret"
 LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
@@ -374,7 +375,7 @@ def pairing_commands(record, manager):
         if folder != configuration(browser):
             return None
     else:
-        if not folder.is_dir() or folder.resolve() != folder:
+        if not folder.is_dir():
             return None
         origin = " --extension-origin " + shlex.quote(record["origin"])
         if (folder != absolute(os.environ["HOME"]) / ".config"
@@ -383,6 +384,19 @@ def pairing_commands(record, manager):
     run = " ".join([*(f"{name}={shlex.quote(value)}" for name, value in settings.items() if value),
                     shlex.quote(str(manager))])
     return [f"{run} unpair --browser {browser}", f"{run} pair --browser {browser}{origin}"]
+
+
+def say(*lines):
+    """Write to standard error. One which is closed, full or no longer read
+    changes neither the exit code nor the JSON of the installation."""
+    # Without a standard error, print would write into the JSON.
+    if sys.stderr is None:
+        return
+    data = "".join(line + "\n" for line in lines).encode(sys.stderr.encoding, "backslashreplace")
+    # Nothing stays in a buffer of Python, which would fail again at the exit.
+    with contextlib.suppress(OSError):
+        while data:
+            data = data[os.write(sys.stderr.fileno(), data):]
 
 
 def renew_or_report_pairing(app, receiver, manager, *, change):
@@ -397,11 +411,15 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
         name, browsers = record["browser"].capitalize(), (record["browser"],)
         commands = pairing_commands(record, manager)
         if not change:
-            if record["files"]["executable"][2] != hashed(read(receiver)):
+            pairing, _, right = inspect_pairing(app, record, receiver)
+            if not right:
+                refuse_linked_folders(pairing)
+                if not os.path.lexists(pairing["executable"]):
+                    raise ValueError(f"A file of the pairing is missing: {pairing['executable']}")
                 raise ValueError("The pairing has the receiver of another release.")
         elif renew(app, receiver):
-            print(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
-                  "is now the one of this release.", file=sys.stderr)
+            say(f"Kareero kept the {name} pairing. Its receiver, the program which passes your listings to Kareero, "
+                "is now the one of this release.")
     # The release is already selected. No fault of the pairing may undo or hide that.
     except Exception as error:
         if commands:
@@ -413,9 +431,9 @@ def renew_or_report_pairing(app, receiver, manager, *, change):
                 with contextlib.suppress(KeyError, ValueError):
                     files.extend(paths_for(app, configuration(browser), browser).values())
             commands = [str(path) for path in dict.fromkeys(files) if os.path.lexists(path)]
-        print(f"{name} does not use this release of Kareero yet. Until you pair it again, sending a listing can fail "
-              "or show faults of another release. Kareero itself is ready to use.",
-              f"Reason: {error}", advice, *("  " + command for command in commands), sep="\n", file=sys.stderr)
+        say(f"{name} does not use this release of Kareero yet. Until you pair it again, sending a listing can fail "
+            "or show faults of another release. Kareero itself is ready to use.",
+            f"Reason: {error}", advice, *("  " + command for command in commands))
 
 
 def main():
