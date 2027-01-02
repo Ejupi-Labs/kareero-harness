@@ -469,6 +469,18 @@ impl Submission {
         (state.as_str().unwrap().into(), claimed)
     }
 
+    fn stop_unsubmitted(&self) {
+        let status = companion_application::status(&self.root, &self.goal, self.attempt).unwrap();
+        let request = companion_application::RequestBinding {
+            request_id: uuid::Uuid::new_v4(),
+            attempt_id: self.attempt,
+            expected_revision: status.revision,
+            review_digest: status.receipt.unwrap().review_digest,
+        };
+        let answer = crate::goal_agent::delivery_reports::Answer::NotSubmitted;
+        companion_application::stop(&self.root, &self.goal, &request, answer).unwrap();
+    }
+
     /// Another attempt at the same posting.
     fn claim_again(&self) -> Result<()> {
         let status = companion_application::status(&self.root, &self.goal, self.attempt).unwrap();
@@ -478,7 +490,7 @@ impl Submission {
 }
 
 #[test]
-fn a_browser_claim_stopped_before_its_commit_leaves_no_claim_and_no_activation() {
+fn a_browser_claim_stopped_before_its_commit_keeps_the_filled_form_reserved() {
     let work = tempfile::tempdir().unwrap();
     start(
         BROWSER_CHILD,
@@ -491,7 +503,14 @@ fn a_browser_claim_stopped_before_its_commit_leaves_no_claim_and_no_activation()
     let submission = Submission::read(work.path());
     restart(&submission.root);
     assert_eq!(calls(work.path()), 0);
-    assert_eq!(submission.state(), ("approved".into(), 0));
+    // Reserved when it was filled: only the person's answer frees the job.
+    assert_eq!(submission.state(), ("approved".into(), 1));
+    assert_eq!(
+        submission.claim_again().unwrap_err().code,
+        "duplicate_application"
+    );
+    submission.stop_unsubmitted();
+    assert_eq!(submission.state(), ("stopped".into(), 0));
     submission.claim_again().unwrap();
 }
 

@@ -1,4 +1,8 @@
 use crate::protocol::{CurrentSlot, Listing, Outcome, Request, Response, SlotState, valid_id};
+use ordinary_store::{
+    first_save::{CreateError, Found, OrdinaryStore},
+    save_durably,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,6 +12,16 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+const FILE: &str = "browser-listings.sqlite3";
+const STORE: OrdinaryStore<'static> = OrdinaryStore {
+    folder: "",
+    file_name: FILE,
+    application_id: 1263095384,
+    // A new inbox gets the last one, 1. The first listing of format 2 raises it.
+    versions: &[2, 1],
+    owner_only: true,
+};
 
 const SCHEMA: &str = "
     CREATE TABLE operations (
@@ -174,81 +188,65 @@ impl Inbox {
             directory: directory.as_ref().to_owned(),
         }
     }
-    fn existing_path(&self) -> Result<bool, InboxError> {
+    /// Whether there is an inbox to read. A first save which did not finish
+    /// holds nothing, so it counts as none. Anything else which is there is
+    /// opened and checked.
+    fn is_saved(&self) -> Result<bool, InboxError> {
         crate::database_file::check_directory(&self.directory)?;
-        let path = self.directory.join("browser-listings.sqlite3");
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                for suffix in ["-wal", "-shm", "-journal"] {
-                    let mut sidecar = path.as_os_str().to_os_string();
-                    sidecar.push(suffix);
-                    match fs::symlink_metadata(sidecar) {
-                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => (),
-                        _ => return Err(InboxError::Unavailable),
-                    }
-                }
-                match fs::symlink_metadata(path) {
-                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                    _ => Err(InboxError::Unavailable),
-                }
-            }
-            _ => Err(InboxError::Unavailable),
+        Ok(STORE.look(&self.directory) == Found::Store)
+    }
+
+    /// End a save which a stopped process left unfinished. A busy or unknown
+    /// file stays unchanged.
+    pub fn end_stopped_save(&self) {
+        let _ = STORE.end_stopped_save(&self.directory);
+    }
+
+    /// Create the inbox, or fill the empty file which a stopped first save left.
+    fn create(&self) -> Result<(), InboxError> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&self.directory)
+            .map_err(|_| InboxError::Unavailable)?;
+        crate::database_file::check_directory(&self.directory)?;
+        match STORE.create(&self.directory, |db| db.execute_batch(SCHEMA)) {
+            Ok(_) => Ok(()),
+            Err(CreateError::Busy) => Err(InboxError::Busy),
+            Err(CreateError::Failed) => Err(InboxError::Unavailable),
         }
     }
 
     fn read_connection(&self) -> Result<Option<Connection>, InboxError> {
-        if !self.existing_path()? {
+        if !self.is_saved()? {
             return Ok(None);
         }
-        let path = self.directory.join("browser-listings.sqlite3");
+        let path = self.directory.join(FILE);
         let connection =
-            crate::database_file::open(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, true)?;
+            crate::database_file::open(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_millis(250))?;
         Ok(Some(connection))
     }
 
     fn open(&self, allow_new: bool) -> Result<Connection, InboxError> {
-        let exists = self.existing_path()?;
-        let path = self.directory.join("browser-listings.sqlite3");
-        if !exists && allow_new {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+        if !self.is_saved()? {
+            if !allow_new {
+                return Err(InboxError::Unavailable);
             }
-            builder
-                .create(&self.directory)
-                .map_err(|_| InboxError::Unavailable)?;
-            crate::database_file::check_directory(&self.directory)?;
-            crate::database_file::create_exclusive(&path)?;
-        } else if !exists {
-            return Err(InboxError::Unavailable);
+            self.create()?;
         }
-        let mut connection =
-            crate::database_file::open(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE, exists)?;
+        let connection = crate::database_file::open(
+            &self.directory.join(FILE),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
         connection.busy_timeout(Duration::from_millis(250))?;
-        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(admission_error)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let application: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-        match (application, version) {
-            (0, 0) if !exists && allow_new => {
-                let objects: i64 =
-                    tx.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
-                if objects != 0 {
-                    return Err(InboxError::Unavailable);
-                }
-                tx.execute_batch(SCHEMA)?;
-            }
-            (1263095384, 1 | 2) => (),
-            _ => return Err(InboxError::Unavailable),
-        }
-        tx.commit()?;
+        connection.execute_batch("PRAGMA foreign_keys=ON;")?;
+        save_durably(&connection, "main")?;
         Ok(connection)
     }
 
@@ -309,7 +307,7 @@ impl Inbox {
     }
 
     fn process(&self, origin: &str, request: &Request) -> Result<Response, InboxError> {
-        if request.payload.is_none() && !self.existing_path()? {
+        if request.payload.is_none() && !self.is_saved()? {
             return Ok(request.reply(Outcome::Unavailable));
         }
         let mut conn = self.open(request.payload.is_some())?;
@@ -561,11 +559,13 @@ impl Inbox {
         if !valid_id(receipt) || !valid_id(operation) || !valid_id(goal) {
             return Err(InboxError::InvalidInput);
         }
-        if !self.existing_path()? {
+        if !self.is_saved()? {
             return Err(InboxError::StaleItem);
         }
         let mut conn = self.open(false)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(admission_error)?;
         validate_snapshot(&tx)?;
         waiting(&tx)?;
         let changed=tx.execute("UPDATE listings SET goal_id=?1 WHERE receipt=?2 AND (goal_id IS NULL OR goal_id=?1)
@@ -597,4 +597,21 @@ fn decode_saved(row: &rusqlite::Row<'_>) -> Result<SavedListing, InboxError> {
         commit_receipt_id: receipt,
         payload,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_which_writes_has_the_full_save_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Inbox::new(dir.path()).open(true).unwrap();
+        for (setting, expected) in [("synchronous", 3), ("fullfsync", 1)] {
+            let set: i64 = db
+                .query_row(&format!("PRAGMA {setting}"), [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(set, expected, "{setting}");
+        }
+    }
 }

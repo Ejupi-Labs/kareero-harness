@@ -90,3 +90,8 @@ it('says that nothing was sent, except while another send is running', () => {
   }
   for (const code of unconfirmed) expect(Object.hasOwn(deliveryRefusals, code)).toBe(false);
 });
+
+it('says of an imported history only where to look the job up', () => {
+  expect(deliveryRefusals.application_history_requires_review)
+    .toBe('Nothing was sent. The application history you imported lists this job. Look it up there.');
+});

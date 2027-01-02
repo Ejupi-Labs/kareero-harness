@@ -3,7 +3,7 @@
 use super::{
     companion_application::State as FormState,
     companion_delivery::{self, PacketContextInput},
-    gmail_mandate, history,
+    delivery_reports, gmail_mandate, history,
     store::Store,
     tools,
     types::{AgentError, DeliveryStatus, Result, Session, unavailable},
@@ -163,6 +163,9 @@ pub(crate) enum Listed {
         #[serde(flatten)]
         sent: Sent,
         packet: Operation,
+        /// Kareero did not submit this form, so Today does not list it.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        filled_only: bool,
     },
     Unlisted(Sent),
     ImportedHistory,
@@ -497,6 +500,8 @@ fn documents_form(
         row.binding.reference.campaign_id == campaign_id
             && row.binding.assessment_id == assessment
             && row.binding.packet == receipt.operation
+            // A stopped form was not sent, so a new one can follow.
+            && !matches!(row.state, FormState::Stopped | FormState::PlacementStopped)
     }) {
         return Form::AttemptRecorded;
     }
@@ -648,7 +653,8 @@ struct Row {
 #[derive(Default)]
 struct History {
     rows: Vec<Row>,
-    forms: Vec<(String, Operation)>,
+    /// Each with whether Kareero did not submit it.
+    forms: Vec<(String, Operation, bool)>,
     imported: bool,
     incomplete: bool,
 }
@@ -717,11 +723,13 @@ pub(super) fn earlier(root: &Path, job: &Job) -> Earlier {
                 Listed::GmailApprovals(sent)
             } else if row.mail {
                 Listed::GoalApplications(sent)
-            } else if let Some((_, packet)) = found.forms.iter().find(|(id, _)| *id == row.attempt)
+            } else if let Some((_, packet, filled_only)) =
+                found.forms.iter().find(|(id, ..)| *id == row.attempt)
             {
                 Listed::FormPage {
                     sent,
                     packet: packet.clone(),
+                    filled_only: *filled_only,
                 }
             } else if test_portal_listed && portal.iter().any(|item| item.attempt_id == row.attempt)
             {
@@ -772,6 +780,18 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             })
         })? {
             found.rows.push(row?);
+        }
+        // A form which may have been submitted, without the reservation.
+        for (goal, attempt) in delivery_reports::sent_forms(db, posting, &job.addresses)? {
+            if !found.rows.iter().any(|row| row.attempt == attempt) {
+                found.rows.push(Row {
+                    attempt,
+                    goal,
+                    mail: false,
+                    confirmed: false,
+                    approval: false,
+                });
+            }
         }
         match history::check_delivery(db, posting.unwrap_or_default(), job.publication.as_deref()) {
             Ok(()) => {}
@@ -846,7 +866,10 @@ fn read_history(db: &Connection, job: &Job, found: &mut History) -> Result<()> {
             .into_iter()
             .find(|form| form.attempt_id.to_string() == row.attempt)
         {
-            found.forms.push((row.attempt.clone(), form.binding.packet));
+            let filled_only = !matches!(form.state, FormState::Uncertain | FormState::Confirmed);
+            found
+                .forms
+                .push((row.attempt.clone(), form.binding.packet, filled_only));
         }
     }
     Ok(())

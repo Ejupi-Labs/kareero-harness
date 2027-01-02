@@ -2,7 +2,7 @@
 
 ## Outcome and boundaries
 
-Today → Applications lists the applications which may have reached an employer, from every goal: email sent through Gmail after a review, email sent by an automatic Gmail approval, and browser forms which were submitted. The page never says that I have not applied. It says only what it read.
+Today → Applications lists the applications which may have reached an employer, from every goal: email sent through Gmail after a review, email sent by an automatic Gmail approval, browser forms which were submitted, and filled forms of which I reported that I submitted them or that I am not sure. The page never says that I have not applied. It says only what it read.
 
 The list is read from the histories which already hold these applications. Nothing is copied, and reading sends, saves and repairs nothing. No new store, schema or file is added.
 
@@ -31,10 +31,19 @@ Settings at the top opens Settings also from the Career documents page which was
 | Reviewed Gmail email | being sent, sent or unconfirmed | Gmail accepted it |
 | Automatic Gmail approval | every recorded attempt except one which was not sent | Gmail accepted it |
 | Browser form | submitted without a confirmation, or confirmed | the site confirmed it |
+| Filled browser form which I reported on | I answered that I submitted it, or that I am not sure, or my answer cannot be read | never: the report is no confirmation |
 
-An email which was only drafted, approved or not sent, and a form which was only filled in or stopped, are not applications and are not listed. The imported application history and test portal attempts are not part of this list.
+An email which was only drafted, approved or not sent, and a form which was only filled in with no report, or stopped with the answer that I did not submit it, are not applications and are not listed. The imported application history and test portal attempts are not part of this list.
 
-Each row shows the job title as it was saved with the application, the goal, how it was sent and **Confirmed as sent.** or **Not confirmed as sent.** The rows of the newest goal come first, and within one kind the latest first. Twenty are shown, and **Show more Gmail and browser applications** shows the next twenty.
+Each row shows the job title as it was saved with the application, the goal, how it was sent and **Confirmed as sent.** or **Not confirmed as sent.** A row for a form which I reported on never says that Kareero submitted it. It says what I reported:
+
+- **Filled-in browser form. You reported that you submitted it yourself.**
+- **Filled-in browser form. You reported that you are not sure whether you submitted it.**
+- **Filled-in browser form. Kareero cannot read what you answered about it.**
+
+Each of these is followed by **Not confirmed as sent.**
+
+The rows of the newest goal come first, and within one kind the latest first. Twenty are shown, and **Show more Gmail and browser applications** shows the next twenty.
 
 ## Opening a record
 
@@ -62,4 +71,4 @@ Each offers **Try reading applications again**. The test portal attempts and thi
 
 ## Verification
 
-Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history, an unreadable test portal history, the test portal with and without a pairing, the two records which the empty list names, an email which is being sent and an automatic attempt which was not sent. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. Interface tests drive the list, each button, the focus after it, each unreadable case, the empty list with each of its sentences and **Open Applications** on a browser form page opened from the list, the two lines below a list, and Settings from the imported history and back.
+Native tests save, in two goals, a sent and an unconfirmed reviewed email, and check the rows, their states and that reading leaves every saved file as it was; they cover one unreadable goal, an unreadable history, an unreadable test portal history, the test portal with and without a pairing, the two records which the empty list names, an email which is being sent and an automatic attempt which was not sent. The journeys of an automatic approval and of a submitted browser form check that each appears with its state. The journeys of a filled browser form check the row of each answer which the person can give, and an interface test drives the words of each. Interface tests drive the list, each button, the focus after it, each unreadable case, the empty list with each of its sentences and **Open Applications** on a browser form page opened from the list, the two lines below a list, and Settings from the imported history and back.
