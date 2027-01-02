@@ -105,7 +105,7 @@ An old empty marker or catalog does not prove that no connection action had star
 
 Each row is ended at start-up. "Setting" is the change to the save setting of [a finished save](#a-finished-save-survives-a-power-cut). "Full" below means `synchronous=EXTRA` with `fullfsync=ON`.
 
-| Store file | Setting today | After | Why a finished save matters |
+| Store file | Setting before this specification | After | Why a finished save matters |
 | --- | --- | --- | --- |
 | `goals` | EXTRA | Full | The person's own work |
 | `goal-drafts` | EXTRA | Full | The person's own work |
