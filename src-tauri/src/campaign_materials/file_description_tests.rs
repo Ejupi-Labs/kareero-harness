@@ -585,6 +585,7 @@ fn a_reordered_cv_another_job_and_each_unusable_record_have_their_own_answer() {
                 &inspected.metadata().content_digest,
                 &unsaved.operation.operation_id.to_string(),
                 &unsaved.operation.review_digest,
+                crate::career_documents::DocumentFormat::Word,
             )
             .unwrap();
         assert_eq!(

@@ -7,7 +7,7 @@ use crate::{
         matching::historical_file::{self as campaign_file, CampaignAssessment, SavedCampaign},
         read_historical_adoption,
     },
-    career_documents::{DocumentStore, GeneratedFileBinding, StoredDocument},
+    career_documents::{DocumentFormat, DocumentStore, GeneratedFileBinding, StoredDocument},
     saved_cv_inspection::{
         contract::{
             OfficialObservation, Opportunity, OpportunityContext, ReviewKey, VerifiedSavedVersion,
@@ -127,6 +127,7 @@ pub(super) fn read_saved_cv_with_claim(
     let key = review_key(review);
     let (actual, retained_bytes) = DocumentStore::new(root)
         .read_saved_campaign_cv(GeneratedFileBinding {
+            format: DocumentFormat::Word,
             operation: &key.operation_id,
             review_digest: &key.review_digest,
             token: &claimed.material.token,

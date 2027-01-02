@@ -60,8 +60,45 @@ struct ImportOptions<'a> {
     interpretation: &'a str,
     parent_version_id: Option<&'a str>,
     operation: &'a str,
-    review_digest: Option<&'a str>,
+    /// The review which made a generated file, with the format its record expects.
+    reviewed: Option<(&'a str, DocumentFormat)>,
     interrupt: bool,
+}
+
+/// The formats of a file which can be sent. The store records one for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentFormat {
+    Pdf,
+    Word,
+}
+
+impl DocumentFormat {
+    const fn stored_name(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Word => "docx",
+        }
+    }
+    fn stored(format: &str) -> Option<Self> {
+        [Self::Pdf, Self::Word]
+            .into_iter()
+            .find(|known| known.stored_name() == format)
+    }
+    /// What the ending of a name says, in any letter case.
+    pub(crate) fn of_name(filename: &str) -> Option<Self> {
+        let (_, ending) = filename.rsplit_once('.')?;
+        Self::stored(&ending.to_ascii_lowercase())
+    }
+    pub(crate) const fn content_type(self) -> &'static str {
+        match self {
+            Self::Pdf => "application/pdf",
+            Self::Word => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+    }
+    /// The stored format of a file, when its name ends in it.
+    pub(crate) fn of_stored_file(format: &str, filename: &str) -> Option<Self> {
+        Self::stored(format).filter(|stored| Self::of_name(filename) == Some(*stored))
+    }
 }
 
 fn refused() -> VacancyError {
@@ -314,6 +351,7 @@ pub(crate) struct GeneratedFileBinding<'a> {
     pub filename: &'a str,
     pub content_digest: &'a str,
     pub bytes: &'a [u8],
+    pub format: DocumentFormat,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -449,7 +487,7 @@ fn generated_file_custody(
     if token != expected.token
         || !valid_uuid(&file.file_version_id)
         || file.filename != expected.filename
-        || file.format != "docx"
+        || DocumentFormat::of_stored_file(&file.format, &file.filename) != Some(expected.format)
         || file.interpretation != "document"
         || file.content_digest != expected.content_digest
         || file.byte_length as usize != expected.bytes.len()
@@ -782,7 +820,7 @@ impl DocumentStore {
             interpretation,
             parent_version_id,
             operation,
-            review_digest: None,
+            reviewed: None,
             interrupt: false,
         })
     }
@@ -794,6 +832,7 @@ impl DocumentStore {
         expected_digest: &str,
         operation: &str,
         review_digest: &str,
+        format: DocumentFormat,
     ) -> Result<StoredDocument, VacancyError> {
         self.import_inner(ImportOptions {
             inspection,
@@ -802,7 +841,7 @@ impl DocumentStore {
             interpretation: "document",
             parent_version_id: None,
             operation,
-            review_digest: Some(review_digest),
+            reviewed: Some((review_digest, format)),
             interrupt: false,
         })
     }
@@ -822,7 +861,7 @@ impl DocumentStore {
                 interpretation: "document",
                 parent_version_id: None,
                 operation: binding.operation,
-                review_digest: Some(binding.review_digest),
+                reviewed: Some((binding.review_digest, binding.format)),
                 interrupt: false,
             },
             Some(owner),
@@ -845,9 +884,10 @@ impl DocumentStore {
             interpretation,
             parent_version_id,
             operation,
-            review_digest,
+            reviewed,
             interrupt,
         } = input;
+        let review_digest = reviewed.map(|(digest, _)| digest);
         if !valid_uuid(operation)
             || token != inspection.metadata.token
             || expected_digest != inspection.metadata.content_digest
@@ -855,9 +895,9 @@ impl DocumentStore {
             || inspection.bytes.len() != inspection.metadata.byte_length
             || parent_version_id.is_some_and(|id| !valid_uuid(id))
             || !valid_interpretation(&inspection.metadata.format, interpretation)
-            || review_digest.is_some_and(|value| {
+            || reviewed.is_some_and(|(value, format)| {
                 !valid_digest(value)
-                    || inspection.metadata.format != "docx"
+                    || inspection.metadata.format != format.stored_name()
                     || interpretation != "document"
                     || parent_version_id.is_some()
             })
@@ -1313,8 +1353,8 @@ impl DocumentStore {
         let mut verified = Vec::with_capacity(members.len());
         let mut total = 0usize;
         for member in members {
-            let row: Option<(String,String,u32,Vec<u8>,String)> = tx.query_row("SELECT filename,digest,byte_length,bytes,operation FROM document_versions WHERE version_id=? AND length(bytes)<=? AND interpretation='document' AND format IN ('pdf','docx')", params![member.file_version_id, DOCUMENT_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-            let (name, expected, length, bytes, operation) = row.ok_or_else(conflict)?;
+            let row: Option<(String,String,u32,Vec<u8>,String,String)> = tx.query_row("SELECT filename,digest,byte_length,bytes,operation,format FROM document_versions WHERE version_id=? AND length(bytes)<=? AND interpretation='document' AND format IN ('pdf','docx')", params![member.file_version_id, DOCUMENT_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+            let (name, expected, length, bytes, operation, format) = row.ok_or_else(conflict)?;
             if name != member.filename
                 || expected != member.content_digest
                 || length as usize != bytes.len()
@@ -1332,6 +1372,7 @@ impl DocumentStore {
                 member: member.clone(),
                 bytes,
                 origin: origin(&tx, &member.file_version_id, &operation)?,
+                format,
             });
         }
         tx.commit()?;
@@ -1349,6 +1390,15 @@ pub struct VerifiedMember {
     pub member: DocumentMember,
     pub bytes: Vec<u8>,
     pub(crate) origin: DocumentOrigin,
+    format: String,
+}
+
+impl VerifiedMember {
+    /// The format the file is sent and offered to a form in: the stored one,
+    /// when the name ends in it.
+    pub(crate) fn file_format(&self) -> Option<DocumentFormat> {
+        DocumentFormat::of_stored_file(&self.format, &self.member.filename)
+    }
 }
 
 #[cfg(test)]
@@ -1489,7 +1539,7 @@ mod tests {
                 interpretation: "document",
                 parent_version_id: None,
                 operation: &Uuid::new_v4().to_string(),
-                review_digest: Some(&"b".repeat(64)),
+                reviewed: Some((&"b".repeat(64), DocumentFormat::Word)),
                 interrupt: false,
             })
             .unwrap();
@@ -1543,7 +1593,7 @@ mod tests {
                     interpretation: "document",
                     parent_version_id: None,
                     operation: &operation,
-                    review_digest: Some(&review_digest),
+                    reviewed: Some((&review_digest, DocumentFormat::Word)),
                     interrupt: true,
                 })
                 .is_err()
@@ -1573,6 +1623,7 @@ mod tests {
                 &inspected.metadata.content_digest,
                 &operation,
                 &review_digest,
+                DocumentFormat::Word,
             )
             .unwrap();
         assert_eq!(
@@ -1582,7 +1633,8 @@ mod tests {
                     &inspected.metadata.token,
                     &inspected.metadata.content_digest,
                     &operation,
-                    &review_digest
+                    &review_digest,
+                    DocumentFormat::Word,
                 )
                 .unwrap(),
             saved
@@ -1622,6 +1674,59 @@ mod tests {
         }
         assert!(store.read_verified_members(&[member(&saved)]).is_err());
         assert!(store.list_documents(None).is_err());
+    }
+    #[test]
+    fn a_generated_file_is_admitted_only_in_the_format_its_record_expects() {
+        let (_home, store) = setup();
+        let word = crate::packet_export::doc_bytes(&[crate::application_packet::Paragraph {
+            style: crate::application_packet::ParagraphStyle::Body,
+            text: "Synthetic reviewed material".to_owned(),
+        }])
+        .unwrap();
+        let review = "c".repeat(64);
+        for (name, bytes, format, other) in [
+            (
+                "Prepared.pdf",
+                b"%PDF-1.7\nsynthetic prepared".to_vec(),
+                DocumentFormat::Pdf,
+                DocumentFormat::Word,
+            ),
+            (
+                "Prepared.DOCX",
+                word,
+                DocumentFormat::Word,
+                DocumentFormat::Pdf,
+            ),
+        ] {
+            let inspected = inspect(name, bytes.clone()).unwrap();
+            let token = inspected.metadata.token.clone();
+            let digest = inspected.metadata.content_digest.clone();
+            let operation = Uuid::new_v4().to_string();
+            let import = |format| {
+                store.import_generated(&inspected, &token, &digest, &operation, &review, format)
+            };
+            assert!(import(other).is_err());
+            let saved = import(format).unwrap();
+            let read = |format| {
+                store.read_generated_file(GeneratedFileBinding {
+                    operation: &operation,
+                    review_digest: &review,
+                    token: &token,
+                    filename: name,
+                    content_digest: &digest,
+                    bytes: &bytes,
+                    format,
+                })
+            };
+            assert!(matches!(
+                read(format),
+                Ok(GeneratedFileCustody::Verified(file)) if file == saved
+            ));
+            assert!(read(other).is_err());
+            assert!(import(other).is_err());
+            let members = store.read_verified_members(&[member(&saved)]).unwrap();
+            assert!(members[0].file_format() == Some(format));
+        }
     }
     #[test]
     fn inspection_refuses_unsupported_and_does_not_create_storage() {

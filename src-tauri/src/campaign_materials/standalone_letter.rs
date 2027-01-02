@@ -7,8 +7,8 @@ use crate::{
     campaign,
     campaign_document_packet::with_draft_source,
     career_documents::{
-        DocumentStore, GeneratedFileBinding, GeneratedFileCustody, RecordedFileUnavailable,
-        StoredDocument,
+        DocumentFormat, DocumentStore, GeneratedFileBinding, GeneratedFileCustody,
+        RecordedFileUnavailable, StoredDocument,
     },
     vacancy_assessment::{Selection, matching::ObservationVersion},
 };
@@ -104,6 +104,7 @@ fn original_review(root: &Path, operation: Operation, stored: Stored) -> Review 
         return review_state(operation, stored, None);
     }
     let custody = DocumentStore::new(root).read_generated_file(GeneratedFileBinding {
+        format: DocumentFormat::Word,
         operation: &operation.operation_id.to_string(),
         review_digest: &operation.review_digest,
         token: &stored.token,

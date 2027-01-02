@@ -10,7 +10,8 @@ use crate::{
     },
     career_document_db::{self, StoreKind},
     career_documents::{
-        ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
+        ClaimDestination, DocumentFormat, DocumentStore, GeneratedFileBinding,
+        GeneratedFileCustody, StoredDocument,
     },
     recorded_object::RecordedObject,
     store_file::{StoreFile, Witness},
@@ -292,6 +293,7 @@ impl Claim {
     fn with_binding<T>(&self, action: impl FnOnce(GeneratedFileBinding<'_>) -> T) -> T {
         let f = &self.frozen;
         action(GeneratedFileBinding {
+            format: DocumentFormat::Word,
             operation: &f.request.request_id.to_string(),
             review_digest: &f.request.review_digest,
             token: &f.token.to_string(),

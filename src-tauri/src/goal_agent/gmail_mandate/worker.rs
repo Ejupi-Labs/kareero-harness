@@ -533,7 +533,7 @@ impl Ready {
         let file = files.pop().ok_or_else(|| AgentError::new("stale_packet"))?;
         let document_origin = require_original(&file, Some(review.document_bytes))?;
         let material_claim = MaterialClaim::from_files(root, std::slice::from_ref(&file))?;
-        let content_type = draft.document.content_type()?;
+        let content_type = original_content_type(&file)?;
         if !provider_connections::gmail::supports_attachments(
             draft.body.len(),
             std::iter::once((

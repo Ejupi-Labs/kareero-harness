@@ -2,7 +2,7 @@
 use super::{draft_order::section_membership::SectionMembership, *};
 use crate::{
     campaign_document_packet::{Member, saved_cv::Reason},
-    career_documents::{DocumentOrigin, GeneratedFileBinding},
+    career_documents::{DocumentFormat, DocumentOrigin, GeneratedFileBinding},
     contact_details::DocumentDetails,
     profile_facts::{ConfirmationInput, normalize},
     saved_cv_inspection::plain_content::RetainedReview,
@@ -282,6 +282,7 @@ fn exact_word(
         .ok_or(Reason::FileUnconfirmed)?;
     let (actual, bytes) = DocumentStore::new(root)
         .read_saved_campaign_cv(GeneratedFileBinding {
+            format: DocumentFormat::Word,
             operation: &operation.operation_id.to_string(),
             review_digest: &operation.review_digest,
             token: &stored.token,

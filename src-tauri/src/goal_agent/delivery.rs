@@ -13,6 +13,7 @@ use crate::mail_request_observer::{DispatchOutcome, Operation};
 use crate::{
     application_packet::{self, VersionId},
     campaign, campaign_document_packet,
+    career_documents::{DocumentFormat, VerifiedMember},
     packet_export::{CV_NAME, LETTER_NAME, VersionDocuments},
     vacancy_assessment::EvidenceSource,
 };
@@ -31,8 +32,7 @@ pub(crate) struct Account {
     pub generation: String,
     pub sender_key: String,
 }
-const PDF: &str = "application/pdf";
-const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const DOCX: &str = DocumentFormat::Word.content_type();
 
 pub(crate) struct MailAttachment {
     pub name: String,
@@ -415,6 +415,19 @@ impl Materials {
     }
 }
 
+/// A saved file as it is sent: with the type of its stored format.
+pub(super) fn mail_attachment(file: VerifiedMember) -> Result<MailAttachment> {
+    let content_type = file
+        .file_format()
+        .ok_or_else(|| AgentError::new("unsupported_mail_attachments"))?
+        .content_type();
+    Ok(MailAttachment {
+        name: file.member.filename,
+        bytes: file.bytes,
+        content_type,
+    })
+}
+
 fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> Result<Materials> {
     let docs = tools::documents(root, goal, vacancy, operation)?;
     Ok(legacy_materials_from_documents(operation, docs))
@@ -486,23 +499,7 @@ fn campaign_materials(
                 let claim = MaterialClaim::from_files(root, &members)?;
                 let files = members
                     .into_iter()
-                    .map(|file| {
-                        let name = file.member.filename;
-                        let content_type = match name
-                            .rsplit_once('.')
-                            .map(|(_, ext)| ext.to_ascii_lowercase())
-                            .as_deref()
-                        {
-                            Some("pdf") => PDF,
-                            Some("docx") => DOCX,
-                            _ => return Err(AgentError::new("unsupported_mail_attachments")),
-                        };
-                        Ok(MailAttachment {
-                            name,
-                            bytes: file.bytes,
-                            content_type,
-                        })
-                    })
+                    .map(mail_attachment)
                     .collect::<Result<Vec<_>>>()?;
                 let evidence = CampaignMailEvidence {
                     packet: packet.clone(),

@@ -2,11 +2,13 @@ use super::*;
 use crate::{
     campaign_document_packet::Operation,
     goal_agent::{
-        delivery::{Account, DOCX, MailAttachment, PDF, message_id, review_digest},
+        delivery::{Account, DOCX, MailAttachment, message_id, review_digest},
         store::sha_hex,
         types::{ApplicationReview, CampaignMailEvidence, CampaignMailPacket, PantaMailPacket},
     },
 };
+
+const PDF: &str = DocumentFormat::Pdf.content_type();
 
 fn claimed() -> (Envelope, Application) {
     let account = Account {

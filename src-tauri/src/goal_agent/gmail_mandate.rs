@@ -10,7 +10,9 @@ use crate::{
         self,
         gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
     },
-    career_documents::{DocumentMember, DocumentOrigin, DocumentStore, VerifiedMember},
+    career_documents::{
+        DocumentFormat, DocumentMember, DocumentOrigin, DocumentStore, VerifiedMember,
+    },
     goal_store::GoalStore,
     profile_facts::ProfileFact,
 };
@@ -67,24 +69,13 @@ impl Original {
             .pop()
             .ok_or_else(|| AgentError::new("stale_packet"))
     }
-
-    fn content_type(&self) -> Result<&'static str> {
-        original_content_type(&self.filename)
-    }
 }
 
-pub(crate) fn original_content_type(filename: &str) -> Result<&'static str> {
-    match filename
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("pdf") => Ok("application/pdf"),
-        Some("docx") => {
-            Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-        }
-        _ => Err(AgentError::new("unsupported_mail_attachments")),
-    }
+/// The type under which an original is sent: that of its stored format.
+pub(super) fn original_content_type(file: &VerifiedMember) -> Result<&'static str> {
+    file.file_format()
+        .map(DocumentFormat::content_type)
+        .ok_or_else(|| AgentError::new("unsupported_mail_attachments"))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -423,7 +414,7 @@ fn resolve(
         draft.body.len(),
         std::iter::once((
             draft.document.filename.as_str(),
-            draft.document.content_type()?,
+            original_content_type(&file)?,
             document_bytes,
         )),
     ) {

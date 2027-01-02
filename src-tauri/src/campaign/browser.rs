@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     application_packet::VersionId,
-    career_documents::{DocumentMember, DocumentStore},
+    career_documents::{DocumentFormat, DocumentMember, DocumentOrigin, DocumentStore},
     packet_export,
     vacancy_assessment::EvidenceSource,
 };
@@ -156,14 +156,8 @@ fn member(name: &str, bytes: &[u8]) -> Member {
     }
 }
 
+/// The one PDF a person may add: a file they imported, never one Kareero made.
 fn original_pdf(root: &Path, selected: &OriginalPdf) -> Result<Member> {
-    if !selected
-        .filename
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
-    {
-        return Err(Error::PacketUnavailable);
-    }
     let selection = DocumentMember {
         file_version_id: selected.file_version_id.clone(),
         filename: selected.filename.clone(),
@@ -173,7 +167,11 @@ fn original_pdf(root: &Path, selected: &OriginalPdf) -> Result<Member> {
         .read_verified_members(&[selection])
         .map_err(|_| Error::PacketUnavailable)?;
     let original = verified.pop().ok_or(Error::PacketUnavailable)?;
-    if original.bytes.len() > FILE_LIMIT || !original.bytes.starts_with(b"%PDF-") {
+    if original.origin != DocumentOrigin::Provided
+        || original.file_format() != Some(DocumentFormat::Pdf)
+        || original.bytes.len() > FILE_LIMIT
+        || !original.bytes.starts_with(b"%PDF-")
+    {
         return Err(Error::PacketUnavailable);
     }
     Ok(Member {
@@ -354,6 +352,36 @@ mod tests {
         assert!(original_pdf(directory.path(), &selected).is_err());
         selected.filename = "Wrong.docx".into();
         assert!(original_pdf(directory.path(), &selected).is_err());
+    }
+
+    #[test]
+    fn a_prepared_pdf_is_never_accepted_as_an_original() {
+        let directory = tempfile::tempdir().unwrap();
+        let inspected = crate::career_documents::inspect(
+            "Prepared.pdf",
+            b"%PDF-1.7\nSynthetic prepared file.".to_vec(),
+        )
+        .unwrap();
+        let metadata = inspected.metadata();
+        let recorded = DocumentStore::new(directory.path())
+            .import_generated(
+                &inspected,
+                &metadata.token,
+                &metadata.content_digest,
+                &Uuid::new_v4().to_string(),
+                &"a".repeat(64),
+                DocumentFormat::Pdf,
+            )
+            .unwrap();
+        let selected = OriginalPdf {
+            file_version_id: recorded.file_version_id,
+            filename: recorded.filename,
+            content_digest: recorded.content_digest,
+        };
+        assert!(matches!(
+            original_pdf(directory.path(), &selected),
+            Err(Error::PacketUnavailable)
+        ));
     }
 
     #[test]

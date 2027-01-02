@@ -3016,3 +3016,80 @@ fn a_failure_to_save_after_the_hand_over_is_never_a_refusal() {
     .unwrap_err();
     assert_eq!(error.code, "write_outcome_unknown");
 }
+
+#[test]
+fn mail_and_forms_take_the_type_of_a_saved_file_from_its_stored_format() {
+    use crate::{
+        campaign_document_packet::{Member, Role},
+        career_documents::{DocumentFormat, DocumentMember, DocumentStore},
+    };
+    use companion_delivery::{Choice, Control, ControlKind, MediaType};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = DocumentStore::new(root.path());
+    // A prepared PDF under a name of the person's choosing. Nothing makes one yet.
+    let inspected = crate::career_documents::inspect(
+        "Maria-Rossi-CV.pdf",
+        b"%PDF-1.7\nSynthetic prepared CV.".to_vec(),
+    )
+    .unwrap();
+    let metadata = inspected.metadata();
+    let saved = store
+        .import_generated(
+            &inspected,
+            &metadata.token,
+            &metadata.content_digest,
+            &uuid::Uuid::new_v4().to_string(),
+            &"a".repeat(64),
+            DocumentFormat::Pdf,
+        )
+        .unwrap();
+    let read = || {
+        store
+            .read_verified_members(&[DocumentMember {
+                file_version_id: saved.file_version_id.clone(),
+                filename: saved.filename.clone(),
+                content_digest: saved.content_digest.clone(),
+            }])
+            .unwrap()
+    };
+    let form = |accepted: MediaType| {
+        companion_delivery::select_disclosures(
+            &[Control {
+                id: "cv".into(),
+                kind: ControlKind::File,
+                label: "Resume".into(),
+                required: true,
+                accepted_media_types: vec![accepted],
+            }],
+            vec![Choice::Document {
+                control_id: "cv".into(),
+                file_version_id: saved.file_version_id.clone(),
+            }],
+            &[Member {
+                role: Role::Cv,
+                file_version_id: saved.file_version_id.clone(),
+                filename: saved.filename.clone(),
+                content_digest: saved.content_digest.clone(),
+            }],
+            &read(),
+        )
+    };
+    let mail = || delivery::mail_attachment(read().remove(0));
+
+    assert!(mail().is_ok_and(|file| file.content_type == "application/pdf"));
+    assert!(gmail_mandate::original_content_type(&read()[0]) == Ok("application/pdf"));
+    assert!(form(MediaType::Pdf).is_ok());
+    assert!(form(MediaType::Docx).is_err());
+
+    // The stored format no longer matches the ending of the name.
+    let changed = rusqlite::Connection::open(root.path().join("career-documents.sqlite3"))
+        .unwrap()
+        .execute("UPDATE document_versions SET format='docx'", [])
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert!(mail().is_err_and(|error| error.code == "unsupported_mail_attachments"));
+    assert!(gmail_mandate::original_content_type(&read()[0]).is_err());
+    assert!(form(MediaType::Pdf).is_err());
+    assert!(form(MediaType::Docx).is_err());
+}

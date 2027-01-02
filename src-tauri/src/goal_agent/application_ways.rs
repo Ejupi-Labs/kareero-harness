@@ -3,7 +3,7 @@
 use super::{
     companion_application::State as FormState,
     companion_delivery::{self, PacketContextInput},
-    gmail_mandate, history,
+    history,
     store::Store,
     tools,
     types::{AgentError, DeliveryStatus, Result, Session, unavailable},
@@ -13,6 +13,7 @@ use crate::{
     application_packet::{self, PacketVersion, VersionId},
     campaign,
     campaign_document_packet::{self as documents, Operation, Scope},
+    career_documents::DocumentFormat,
     controlled_portal::{self, PortalPairing},
     goal_store::GoalStore,
     packet_store::PacketStore,
@@ -450,7 +451,7 @@ fn documents_gmail(root: &Path, receipt: &documents::Receipt) -> Gmail {
     // The limits of the review, before a message is written.
     let attachments = files.iter().map(|file| {
         let name = file.member.filename.as_str();
-        let content_type = gmail_mandate::original_content_type(name).unwrap_or_default();
+        let content_type = file.file_format().map_or("", DocumentFormat::content_type);
         (name, content_type, file.bytes.len())
     });
     if !gmail::supports_attachments(0, attachments) {

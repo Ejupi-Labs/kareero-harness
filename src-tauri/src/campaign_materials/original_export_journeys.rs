@@ -3,7 +3,7 @@ use super::super::original_export;
 use super::*;
 use crate::{
     applicant_enrollment_bootstrap::linux::anchor::workspace_birth::MaterialsOwner,
-    career_documents::{DocumentStore, GeneratedFileBinding, ListedDocumentOrigin},
+    career_documents::{DocumentFormat, DocumentStore, GeneratedFileBinding, ListedDocumentOrigin},
     saved_cv_inspection::contract::{
         FileFormat, FileInterpretation, OpportunityContext, SavedBinding, SavedLineage, sha256,
     },
@@ -563,6 +563,7 @@ fn recover_one(
     let operation = receipt.revision.operation_id.to_string();
     let (file, bytes) = DocumentStore::new(root)
         .read_saved_campaign_cv(GeneratedFileBinding {
+            format: DocumentFormat::Word,
             operation: &operation,
             review_digest: &receipt.revision.review_digest,
             token: &stored.token,

@@ -569,6 +569,7 @@ fn an_imported_history_and_its_saved_choices_open_with_the_same_words() {
             &report.metadata().content_digest,
             &Uuid::new_v4().to_string(),
             &"a".repeat(64),
+            crate::career_documents::DocumentFormat::Word,
         )
         .unwrap();
     let (later_history, later_receipts) = read();

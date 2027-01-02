@@ -8,7 +8,7 @@ use super::{
 use crate::{
     campaign::{application_channel::current_inspection, retained_browser::Reference},
     campaign_document_packet::{Member, Operation, Role},
-    career_documents::VerifiedMember,
+    career_documents::{DocumentFormat, VerifiedMember},
     vacancy_assessment::official_observation::OfficialIdentity,
 };
 use serde::{Deserialize, Serialize};
@@ -563,19 +563,14 @@ fn find_member<'a>(members: &'a [VerifiedMember], version: &str) -> Result<&'a V
         .ok_or_else(changed)
 }
 
-fn document_media_type(filename: &str) -> Result<MediaType> {
-    match filename
-        .rsplit_once('.')
-        .map(|(_, suffix)| suffix.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("pdf") => Ok(MediaType::Pdf),
-        Some("docx") => Ok(MediaType::Docx),
-        _ => Err(changed()),
+fn document_media_type(file: &VerifiedMember) -> Result<MediaType> {
+    match file.file_format().ok_or_else(changed)? {
+        DocumentFormat::Pdf => Ok(MediaType::Pdf),
+        DocumentFormat::Word => Ok(MediaType::Docx),
     }
 }
 
-fn select_disclosures(
+pub(super) fn select_disclosures(
     controls: &[Control],
     choices: Vec<Choice>,
     reviewed_members: &[Member],
@@ -634,7 +629,7 @@ fn select_disclosures(
                     .iter()
                     .find(|member| member.file_version_id == file_version_id)
                     .ok_or_else(changed)?;
-                let media_type = document_media_type(&file.member.filename)?;
+                let media_type = document_media_type(file)?;
                 if !control.accepted_media_types.contains(&media_type)
                     || !(1..=MAX_FILE_BYTES).contains(&file.bytes.len())
                 {

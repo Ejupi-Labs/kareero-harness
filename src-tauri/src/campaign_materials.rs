@@ -6,7 +6,7 @@ use crate::{
         PacketUse, Scope, selection_source, with_scope, with_verified_draft_source,
     },
     career_document_db::{self, BoundDatabase, StoreKind},
-    career_documents::{self, DocumentStore, StoredDocument},
+    career_documents::{self, DocumentFormat, DocumentStore, StoredDocument},
     contact_details::{self, DocumentDetails},
     packet_export::{self, with_contact_details},
     profile_fact_store::ProfileFactStore,
@@ -1577,6 +1577,7 @@ fn import_frozen(
             &stored.digest,
             &operation.operation_id.to_string(),
             &operation.review_digest,
+            DocumentFormat::Word,
         )
         .map_err(|_| Error::StoreUnavailable)
 }

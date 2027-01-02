@@ -1,11 +1,12 @@
 //! Read-only desktop bodies. Registration and capability belong to the app owner.
 use crate::{
-    career_documents::{DocumentStore, ListedDocument, ListedDocumentOrigin, StoredDocument},
+    career_documents::{
+        DocumentFormat, DocumentStore, ListedDocument, ListedDocumentOrigin, StoredDocument,
+    },
     career_history::{HistoryBatch, HistoryKindOverride, HistoryMapping, map_saved_history},
     career_history_drafts::{
         HistoryDraftPage, HistoryDraftReceipt, HistoryDraftStore, HistoryKindPreview,
     },
-    goal_agent::gmail_mandate::original_content_type,
     vacancies::VacancyError,
     vacancy_commands::local,
 };
@@ -118,17 +119,17 @@ pub async fn list_career_documents(
                     let gmail_original_eligible =
                         matches!(entry.origin, ListedDocumentOrigin::Provided)
                             && file.interpretation == "document"
-                            && matches!(file.format.as_str(), "pdf" | "docx")
-                            && original_content_type(&file.filename).is_ok_and(|content_type| {
-                                provider_connections::gmail::supports_attachments(
-                                    0,
-                                    std::iter::once((
-                                        file.filename.as_str(),
-                                        content_type,
-                                        file.byte_length as usize,
-                                    )),
-                                )
-                            });
+                            && DocumentFormat::of_stored_file(&file.format, &file.filename)
+                                .is_some_and(|format| {
+                                    provider_connections::gmail::supports_attachments(
+                                        0,
+                                        std::iter::once((
+                                            file.filename.as_str(),
+                                            format.content_type(),
+                                            file.byte_length as usize,
+                                        )),
+                                    )
+                                });
                     let personal =
                         matches!(entry.origin, ListedDocumentOrigin::Generated).then(|| {
                             crate::campaign_materials::is_personal_letter_document(

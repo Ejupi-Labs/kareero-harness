@@ -11,7 +11,8 @@ use crate::{
     },
     career_document_db::{self, StoreKind},
     career_documents::{
-        ClaimDestination, DocumentStore, GeneratedFileBinding, GeneratedFileCustody, StoredDocument,
+        ClaimDestination, DocumentFormat, DocumentStore, GeneratedFileBinding,
+        GeneratedFileCustody, StoredDocument,
     },
     contact_details::DocumentDetails,
     store_file::Witness,
@@ -502,6 +503,7 @@ impl Record {
     }
     fn with_binding<T>(&self, action: impl FnOnce(GeneratedFileBinding<'_>) -> T) -> T {
         action(GeneratedFileBinding {
+            format: DocumentFormat::Word,
             operation: &self.operation.operation_id.to_string(),
             review_digest: &self.operation.review_digest,
             token: &self.frozen.token.to_string(),

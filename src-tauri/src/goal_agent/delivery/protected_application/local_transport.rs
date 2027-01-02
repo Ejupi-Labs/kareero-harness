@@ -1,6 +1,7 @@
 //! One guarded transfer to an independent local observer of the reviewed application.
+use crate::career_documents::DocumentFormat;
 use crate::goal_agent::{
-    delivery::{DOCX, Envelope, MailAttachment, PDF, message_id, review_digest, reviewed_account},
+    delivery::{Envelope, MailAttachment, message_id, review_digest, reviewed_account},
     store::sha_hex,
     types::{
         AgentError, Application, Attachment, DeliveryStatus, MailPacketBinding, Result, new_id,
@@ -89,18 +90,9 @@ fn verify_attachments(files: &[MailAttachment], reviewed: &[Attachment], body: &
         return Err(unavailable());
     }
     for (file, expected) in files.iter().zip(reviewed) {
-        let content_type = match file
-            .name
-            .rsplit_once('.')
-            .map(|(_, extension)| extension.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("pdf") => PDF,
-            Some("docx") => DOCX,
-            _ => return Err(unavailable()),
-        };
         if file.name != expected.name
-            || file.content_type != content_type
+            || DocumentFormat::of_name(&file.name).map(DocumentFormat::content_type)
+                != Some(file.content_type)
             || file.bytes.is_empty()
             || file.bytes.len() != expected.bytes
             || sha_hex(&file.bytes) != expected.sha256
