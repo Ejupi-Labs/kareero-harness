@@ -53,6 +53,8 @@ pub(crate) enum WritingStoreRequest<'a> {
         direction: Uuid,
         revision: u64,
     },
+    /// Several recorded revisions from one opening of the store.
+    Sources(Vec<(Uuid, u64)>),
     Commit(DirectionIntent),
 }
 
@@ -578,6 +580,7 @@ pub(crate) fn prepare(
         WritingStoreRequest::Finish => return finish::finish(owner, &mut observe),
         WritingStoreRequest::Commit(intent) => return commit(owner, intent, &mut observe),
         WritingStoreRequest::Open => Query::Open,
+        WritingStoreRequest::Sources(wanted) => Query::Sources(wanted),
         #[cfg(test)]
         WritingStoreRequest::Check(operation) if !operation.is_nil() => Query::Check(operation),
         WritingStoreRequest::CheckIntent(intent) if intent.valid() => Query::Replay(intent),
@@ -609,6 +612,8 @@ struct ReadyStore<'a> {
 
 impl<'a> ReadyStore<'a> {
     fn open(owner: &'a HeldWritingOwner<'a>) -> Result<Self, Unconfirmed> {
+        #[cfg(test)]
+        store_openings::count();
         Self::open_with(owner, HistoryWitness::open)
     }
 
@@ -1282,4 +1287,17 @@ fn create(
         return Err(Unconfirmed);
     }
     Ok(confirmed)
+}
+
+/// How often this thread opened the writing store.
+#[cfg(test)]
+pub(crate) mod store_openings {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub(super) fn count() {
+        COUNT.with(|count| count.set(count.get() + 1));
+    }
+    pub(crate) fn taken() -> usize {
+        COUNT.with(Cell::take)
+    }
 }

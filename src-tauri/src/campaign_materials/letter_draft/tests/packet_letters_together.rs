@@ -65,11 +65,12 @@ fn a_read_which_runs_out_of_time_returns_the_letters_found_and_says_so() {
 mod personal {
     use super::*;
     use crate::{
+        applicant_enrollment_bootstrap::linux::anchor::{
+            applicant_checks, writing_store::store_openings as writing_openings,
+        },
         applicant_enrollment_review::local_letter_test_owner as owner,
         campaign_materials::{
-            letter_draft::file,
-            prepared_letter::{self, applicant_checks},
-            standalone_letter::tests::LetterFixture,
+            letter_draft::file, prepared_letter, standalone_letter::tests::LetterFixture,
         },
     };
 
@@ -80,9 +81,14 @@ mod personal {
     }
 
     fn applicant() -> Applicant {
+        let applicant = applicant_without_direction();
+        owner::save_short(&applicant.owner);
+        applicant
+    }
+
+    fn applicant_without_direction() -> Applicant {
         let owner = owner::initialized();
         let fixture = tauri::async_runtime::block_on(letter_fixture(&owner.root, false));
-        owner::save_short(&owner);
         let reference = provided_packet(&owner.root, &fixture);
         Applicant {
             owner,
@@ -245,5 +251,52 @@ mod personal {
         println!(
             "KAREERO_ACCOUNT_CHECK an_applicant_who_changes_during_the_read_releases_no_personal_letter"
         );
+    }
+
+    #[test]
+    #[ignore = "needs an isolated account"]
+    fn letters_of_as_many_writing_directions_are_all_listed() {
+        let applicant = applicant_without_direction();
+        // The first letter is prepared before any writing direction is saved.
+        save_personal(&applicant, 0);
+        writing_openings::taken();
+        let (reply, ..) = counted(&applicant, &mut || true);
+        assert_eq!(items(&reply), 1);
+        let for_one = writing_openings::taken();
+        assert!(for_one > 0);
+
+        let mut direction = owner::save_short(&applicant.owner);
+        save_personal(&applicant, 1);
+        for number in 2..32 {
+            direction = owner::revise(
+                &applicant.owner,
+                &direction,
+                &format!("Invented direction {number}"),
+            );
+            save_personal(&applicant, number);
+        }
+        // Each opened direction held for the whole read would take more change
+        // monitors than one person's programs may use by default.
+        writing_openings::taken();
+        let (all, openings, checks) = counted(&applicant, &mut || true);
+        assert_eq!(items(&all), 32);
+        assert_eq!(all["incomplete"], false);
+        assert_eq!(writing_openings::taken(), for_one);
+        assert_eq!((openings, checks), (10, 1));
+
+        for in_time in [0, 2] {
+            let mut asked = 0;
+            let (some, ..) = counted(&applicant, &mut || {
+                asked += 1;
+                asked <= in_time
+            });
+            assert_eq!(items(&some), in_time);
+            assert_eq!(some["incomplete"], true);
+            assert_eq!(some["unread"], true);
+            for item in some["items"].as_array().unwrap() {
+                assert!(all["items"].as_array().unwrap().contains(item));
+            }
+        }
+        println!("KAREERO_ACCOUNT_CHECK letters_of_as_many_writing_directions_are_all_listed");
     }
 }

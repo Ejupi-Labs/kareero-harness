@@ -682,7 +682,7 @@ fn packet_letter_document_reference(
     })
 }
 
-pub(super) fn packet_letter_read(
+fn packet_letter_read(
     root: &Path,
     window: &str,
     envelope: &serde_json::Value,
@@ -709,7 +709,7 @@ pub(super) fn claimed_letter_input(
     })
 }
 
-pub(super) fn save_packet_separate_letter(
+fn save_packet_separate_letter(
     root: &Path,
     anchor: &ActiveAnchor,
     opening: &str,

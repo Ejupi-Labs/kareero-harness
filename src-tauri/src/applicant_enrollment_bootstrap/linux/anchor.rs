@@ -35,6 +35,8 @@ use continuity::AbsentReadNames;
 pub(crate) use continuity::OriginalContinuity;
 pub(crate) use continuity::PreparedRegistryContent;
 pub(super) use continuity::{ExpectedDirectoryCreation, NamespaceContinuity};
+#[cfg(test)]
+pub(crate) use returning::applicant_checks;
 pub(crate) use returning::{
     FirstApplicantAuthority, ReturningSnapshot, read_returning, with_protected_writing,
 };
