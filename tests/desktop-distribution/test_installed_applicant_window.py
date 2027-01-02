@@ -736,5 +736,53 @@ class AdoptedWindowChildTests(unittest.TestCase):
                 os.waitpid(supervisor, 0)
 
 
+class ConfirmationPressTests(unittest.TestCase):
+    def test_the_press_time_is_kept_when_the_confirmed_sentence_never_arrives(self):
+        window = driver.Window(Mock(), "1", Path("/synthetic"), "a" * 64)
+        order = []
+        window.focus = Mock()
+        window.key = Mock(side_effect=lambda _key: order.append(("key", window.confirm_pressed)))
+        window.texts = Mock(side_effect=CheckFailure("enrollment-unavailable"))
+        self.assertIsNone(window.confirm_pressed)
+        with self.assertRaises(CheckFailure):
+            window.confirm_applicant()
+        self.assertEqual(order, [("key", window.confirm_pressed)])
+        self.assertIs(type(window.confirm_pressed), float)
+
+    def test_the_wait_keeps_when_each_sentence_was_first_seen_and_reads_the_owned_window(self):
+        def page(text):
+            return [{"name": text, "text": "", "role": "paragraph", "states": {"VISIBLE", "SHOWING"},
+                     "rect": (15, 20, 400, 30)}]
+
+        confirmed = "Applicant confirmed for this workspace. You can now set writing preferences in Settings."
+        waiting = page("Confirming this applicant\u2026")
+        window = driver.Window(Mock(pid=4242), "1", Path("/synthetic"), "a" * 64)
+        window.focus = window.key = window.identity = Mock()
+        window.client = Mock(return_value=CLIENT)
+        with patch.object(driver, "accessibility", side_effect=[waiting, waiting, page(confirmed), page(confirmed)]) as read, \
+                patch.object(driver.time, "time", side_effect=[100.0, 101.0, 102.0, 103.0]), \
+                patch.object(driver.time, "sleep"):
+            window.confirm_applicant()
+            self.assertEqual(window.sentences_seen, {"still-confirming": 101.0, "confirmed-writing-ready": 103.0})
+            self.assertEqual(window.confirmation_shown(), ("confirmed-writing-ready", True))
+        self.assertEqual(read.call_args, call(4242))
+
+    def test_a_page_with_only_one_of_the_awaited_sentences_does_not_pass(self):
+        for shown in ("Applicant confirmed for this workspace. Writing preferences are unavailable.",
+                      "You can now set writing preferences in Settings."):
+            page = [{"name": shown, "text": "", "role": "paragraph", "states": {"VISIBLE", "SHOWING"},
+                     "rect": (15, 20, 400, 30)}]
+            window = driver.Window(Mock(pid=4242), "1", Path("/synthetic"), "a" * 64)
+            window.focus = window.key = window.identity = Mock()
+            window.client = Mock(return_value=CLIENT)
+            with self.subTest(shown=shown):
+                # One look inside the wait, then its time is over.
+                with patch.object(driver, "accessibility", return_value=page), \
+                        patch.object(driver.time, "monotonic", side_effect=[0.0, 1.0, 60.0]), \
+                        patch.object(driver.time, "sleep"), self.assertRaises(CheckFailure) as failure:
+                    window.confirm_applicant()
+                self.assertEqual(failure.exception.reason, "enrollment-unavailable")
+
+
 if __name__ == "__main__":
     unittest.main()

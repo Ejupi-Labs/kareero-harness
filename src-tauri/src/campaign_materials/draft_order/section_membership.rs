@@ -5,7 +5,7 @@ use super::{
     Stored, has_exact_file_claim, key, order_for, revision_in,
 };
 use crate::campaign_materials::{
-    DraftParagraph, Provenance, cv_wording::AuthoredWording, deterministic_paragraphs, docx,
+    DraftParagraph, Provenance, cv_wording::AuthoredWording, deterministic_paragraphs, docx_holds,
     lookup_review_row,
 };
 use crate::contact_details::DocumentDetails;
@@ -485,7 +485,7 @@ impl SectionMembership {
             || material.draft.authored_wording.is_some()
             || revision.order != order_for(&material.draft)
             || DraftScope::from_material(&material.draft)? != draft.scope
-            || docx(&material.draft)? != material.bytes
+            || !docx_holds(&material.draft, &material.bytes)?
         {
             return Err(Error::StoreUnavailable);
         }
@@ -501,7 +501,7 @@ impl SectionMembership {
     ) -> Result<(), Error> {
         super::check_unauthored_material(db, &revision.operation, &material.draft, Some(original))?;
         Self::for_parent(draft.id, root, original, revision, &material.draft)?;
-        if docx(&material.draft)? != material.bytes {
+        if !docx_holds(&material.draft, &material.bytes)? {
             return Err(Error::StoreUnavailable);
         }
         Ok(())
@@ -536,7 +536,7 @@ impl SectionMembership {
                 wording,
                 material.draft.contact_details.as_ref(),
             )? != material.draft
-            || docx(&material.draft)? != material.bytes
+            || !docx_holds(&material.draft, &material.bytes)?
             || material.save_attempted != has_exact_file_claim(db, *draft_id, &revision.operation)?
         {
             return Err(Error::StoreUnavailable);

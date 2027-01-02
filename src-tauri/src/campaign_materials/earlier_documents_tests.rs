@@ -37,6 +37,14 @@ const EDITED: Saved = files!(
     "goals.sqlite3",
     "goal-vacancies.sqlite3"
 );
+const ORDERED: Saved = files!(
+    "ordered-cv",
+    "campaign-reviewed-materials.sqlite3",
+    "career-documents.sqlite3",
+    "career-profile.sqlite3",
+    "goals.sqlite3",
+    "goal-vacancies.sqlite3"
+);
 const PACKET: Saved = files!(
     "entered-packet",
     "application-packets.sqlite3",
@@ -441,9 +449,9 @@ fn read_edited(root: &Path) -> Value {
     })
 }
 
-// The edited CV is read only if its Word file can be made again byte for byte.
+// The saved files were made on Linux. Reading them writes them again, here or on
+// Windows, and compares what the two hold.
 #[test]
-#[cfg_attr(windows, ignore = "the saved edited CV was made on Linux")]
 fn an_edited_cv_and_letter_open_with_the_same_words() {
     let folder = copy(EDITED);
     let root = folder.path();
@@ -451,6 +459,87 @@ fn an_edited_cv_and_letter_open_with_the_same_words() {
     unchanged(root, EDITED);
     upgrade_materials(root);
     assert!(read_edited(root) == before, "an upgrade changed a record");
+}
+
+const ORDERED_GOAL: &str = "fff2fd3e-1c62-43f8-9b7f-1a8956dec38a";
+const FIRST_ORDER: &str = "e698b5a7-93b4-484e-88e6-750c47590c7b";
+const CHANGED_ORDER: &str = "d46ef701-07ad-43bb-9cba-131ae4087212";
+
+fn read_ordered(root: &Path) -> Value {
+    let found = reviews(root, id(ORDERED_GOAL));
+    assert_eq!(found.len(), 2);
+    let first = review(&found, FIRST_ORDER);
+    let changed = review(&found, CHANGED_ORDER);
+    assert!(
+        words(first)
+            == [
+                "Synthetic warehouse role",
+                "Counted test cartons.",
+                "Recorded the total.",
+                "Printed destination labels.",
+                "Checked package weights.",
+            ],
+        "the first words changed"
+    );
+    assert!(
+        words(changed)
+            == [
+                "Synthetic warehouse role",
+                "Checked package weights.",
+                "Printed destination labels.",
+                "Counted test cartons.",
+                "Recorded the total.",
+            ],
+        "the reordered words changed"
+    );
+    for saved in [first, changed] {
+        assert!(matches!(saved.state, State::Saved));
+        assert!(
+            saved.document.as_ref().unwrap().filename == CV_FILENAME,
+            "a saved file's name changed"
+        );
+    }
+    let context = serde_json::from_value::<draft_order::ReadInput>(json!({
+        "context": {
+            "campaignId": changed.draft.request.campaign_id,
+            "assessmentId": changed.draft.request.assessment_id,
+            "selection": changed.draft.request.selection,
+        },
+        "draftId": null,
+        "review": changed.operation,
+    }))
+    .unwrap();
+    let draft = draft_order::read_draft(root, context).unwrap().unwrap();
+    let draft = serde_json::to_value(draft).unwrap();
+    assert_eq!(draft["head"]["ordinal"], 2);
+    assert_eq!(draft["head"]["operation"]["operationId"], CHANGED_ORDER);
+    assert_eq!(draft["previous"]["operation"]["operationId"], FIRST_ORDER);
+    // The newest change of order comes first: one still waits, one was saved.
+    let saves: Vec<_> = draft["requests"]["saves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|save| save["outcome"]["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(saves, ["pending", "committed"]);
+    let listed =
+        serde_json::to_value(DocumentStore::new(root).list_documents(None).unwrap()).unwrap();
+    assert_eq!(listed["documents"].as_array().unwrap().len(), 2);
+    json!({
+        "reviews": found.iter().map(|(review, _)| review).collect::<Vec<_>>(),
+        "draft": draft,
+        "documents": listed["documents"],
+    })
+}
+
+#[test]
+fn a_cv_with_a_saved_order_opens_with_the_same_words() {
+    let folder = copy(ORDERED);
+    let root = folder.path();
+    let before = read_ordered(root);
+    unchanged(root, ORDERED);
+    upgrade_materials(root);
+    assert!(read_ordered(root) == before, "an upgrade changed a record");
 }
 
 const PACKET_GOAL: &str = "5be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";

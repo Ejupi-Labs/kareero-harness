@@ -23,4 +23,4 @@ Workflows named test files one by one, so a new file could stay unrun without an
 
 ## Limits
 
-The guard reads the workflow text for the commands this repository uses: `unittest discover`, `npm test`, and a file named to `python3`, `node --test` or PowerShell. It ignores a job that checks out only a fixed earlier revision. It does not evaluate `if:` conditions.
+The guard reads the workflow text for the commands this repository uses: `unittest discover`, `npm test`, and a file named to `python3`, `node --test` or PowerShell. It ignores a job that checks out only a fixed earlier revision. It ignores a job switched off with a plain `if: false` and evaluates no other `if:` condition.

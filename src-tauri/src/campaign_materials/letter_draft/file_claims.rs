@@ -250,6 +250,31 @@ fn read_claim(
     }))
 }
 
+/// The review of a recorded Save, with the digest and length of the claimed
+/// file. Writing that file again today does not give its bytes on every system.
+pub(super) fn recorded_review(
+    db: &Connection,
+    materials: Witness,
+    request: &FileRequest,
+    access: OriginalAccess<'_>,
+) -> Result<Option<super::file::ReviewedFile>, Error> {
+    let Some(claim) = read_claim(db, materials, request, access)? else {
+        return Ok(None);
+    };
+    let file = super::file::retained_projection(
+        request,
+        &claim.original.draft,
+        claim.revision,
+        claim.original.local_letter.as_deref(),
+        claim.frozen.byte_length,
+        &claim.frozen.content_digest,
+    )?;
+    if !file.describes(&claim.bytes)? {
+        return Err(Error::RequestConflict);
+    }
+    Ok(Some(file))
+}
+
 impl Claim {
     fn with_binding<T>(&self, action: impl FnOnce(GeneratedFileBinding<'_>) -> T) -> T {
         let f = &self.frozen;

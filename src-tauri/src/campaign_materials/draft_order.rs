@@ -525,7 +525,7 @@ fn verify_authored_contents(
             &stored.draft,
             stored.draft.contact_details.as_ref(),
         )? != stored.draft
-        || super::docx(&stored.draft)? != stored.bytes
+        || !super::docx_holds(&stored.draft, &stored.bytes)?
         || has_exact_file_claim(db, draft.id, &revision.operation)? != stored.save_attempted
     {
         return Err(Error::StoreUnavailable);
@@ -1644,6 +1644,13 @@ struct PreparedRevision {
 }
 
 impl PreparedRevision {
+    /// The review digest of this draft over a saved file with this digest.
+    fn review_digest_over(&self, content_digest: &str) -> Result<String, Error> {
+        let draft: Draft =
+            serde_json::from_str(&self.record).map_err(|_| Error::StoreUnavailable)?;
+        key(&(&draft, content_digest))
+    }
+
     fn new(draft: Draft, parent: &Revision) -> Result<Self, Error> {
         let bytes = super::docx(&draft)?;
         let inspected = super::career_documents::inspect(super::filename(&Kind::Cv), bytes.clone())

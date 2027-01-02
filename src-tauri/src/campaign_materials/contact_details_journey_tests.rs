@@ -1,6 +1,10 @@
 //! A draft which holds contact details, through every path which rebuilds it.
 //! Nothing in the application prepares one yet. Invented people and work.
 use super::*;
+
+#[path = "other_system_file_tests.rs"]
+mod other_system_files;
+
 use crate::{
     campaign,
     campaign_document_packet::{self as packet, with_scope},
