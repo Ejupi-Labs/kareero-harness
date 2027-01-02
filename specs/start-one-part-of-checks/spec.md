@@ -27,6 +27,7 @@ A work branch usually changes one area, while a manual start of the Checks workf
 | Criterion | Verification |
 | --- | --- |
 | Each choice runs its own jobs, and `everything`, an empty value, a pull request and a push select every job. | `python3 -B -m unittest discover -s tools -p 'test_checks_workflow.py'` |
+| The table of parts names every job of each part and no other. | The same tests. |
 | The account and ARM64 guards still refuse any other condition. | Their existing workflow tests. |
 | No native Linux step is lost. | Compare the steps with the earlier workflow. |
 | The split jobs build and pass on hosted runners, and a newer manual start cancels the older one. | A hosted run; not covered by local tests. |
